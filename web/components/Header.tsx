@@ -1,0 +1,379 @@
+import type { ComponentChildren } from "preact";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import type { Account, AccountState, Conversation, EffortLevel, ModelOption } from "../../src/shared/protocol.ts";
+import { fmtClock, pct } from "../lib/format.ts";
+import {
+  accounts,
+  activeAccount,
+  connState,
+  loadModels,
+  models,
+  newConversation,
+  setEffort,
+  setModel,
+  setThinkingDisplay,
+  settingsOpen,
+  sidebarOpen,
+  switchAccount,
+} from "../lib/store.ts";
+import { Icon } from "./Icon.tsx";
+import { useMedia } from "./hooks.ts";
+import { resetOf } from "./Quota.tsx";
+import { effortLabel } from "../lib/timeline.ts";
+
+function Pop({
+  label,
+  trigger,
+  title,
+  children,
+}: {
+  label: string;
+  trigger: ComponentChildren;
+  title: string;
+  children: (close: () => void) => ComponentChildren;
+}) {
+  const [open, setOpen] = useState(false);
+  const [pos, setPos] = useState<{ top: number; left: number; maxH: number } | null>(null);
+  const btn = useRef<HTMLButtonElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
+  const wide = useMedia("(min-width: 720px)");
+
+  const close = (refocus = true) => {
+    setOpen(false);
+    setPos(null);
+    if (refocus) btn.current?.focus();
+  };
+
+  // Anchor the menu to the trigger with fixed coordinates, so no ancestor's overflow or
+  // stacking context can clip it, and keep it inside the viewport.
+  useLayoutEffect(() => {
+    if (!open || !wide || !btn.current || !panel.current) return;
+    const b = btn.current.getBoundingClientRect();
+    const w = panel.current.offsetWidth;
+    const h = panel.current.scrollHeight;
+    const below = window.innerHeight - b.bottom - 16;
+    const above = b.top - 16;
+    const left = Math.round(Math.max(8, Math.min(b.left - 8, window.innerWidth - w - 8)));
+    let top: number;
+    let maxH: number;
+    if (h <= below || below >= above) {
+      top = b.bottom + 8;
+      maxH = Math.min(below, 600);
+    } else {
+      maxH = Math.min(above, 600);
+      top = b.top - 8 - Math.min(h, maxH);
+    }
+    top = Math.round(top);
+    if (!pos || pos.top !== top || pos.left !== left || pos.maxH !== maxH) setPos({ top, left, maxH });
+  });
+
+  const visible = open && (!wide || pos !== null);
+  useEffect(() => {
+    if (!open) return;
+    const onResize = () => close(false);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, [open]);
+
+  // Focus the current choice once the menu is on screen (hidden elements can't take focus).
+  useEffect(() => {
+    if (!visible) return;
+    const items = panel.current?.querySelectorAll<HTMLElement>('[role^="menuitem"]:not(:disabled)');
+    const checked = panel.current?.querySelector<HTMLElement>('[aria-checked="true"]:not(:disabled)');
+    (checked ?? items?.[0] ?? panel.current)?.focus({ preventScroll: true });
+  }, [visible]);
+
+  const onKey = (e: KeyboardEvent) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      close();
+      return;
+    }
+    if (e.key === "Tab") {
+      close(false);
+      return;
+    }
+    const keys = ["ArrowDown", "ArrowUp", "ArrowRight", "ArrowLeft", "Home", "End"];
+    if (!keys.includes(e.key)) return;
+    const items = Array.from(panel.current?.querySelectorAll<HTMLElement>('[role^="menuitem"]:not(:disabled)') ?? []);
+    if (!items.length) return;
+    e.preventDefault();
+    const i = items.indexOf(document.activeElement as HTMLElement);
+    let n = i;
+    if (e.key === "ArrowDown" || e.key === "ArrowRight") n = i < 0 ? 0 : (i + 1) % items.length;
+    else if (e.key === "ArrowUp" || e.key === "ArrowLeft") n = i <= 0 ? items.length - 1 : i - 1;
+    else if (e.key === "Home") n = 0;
+    else n = items.length - 1;
+    items[n]?.focus();
+  };
+
+  const style = wide && pos ? { top: `${pos.top}px`, left: `${pos.left}px`, maxHeight: `${pos.maxH}px` } : wide ? { visibility: "hidden" as const, top: "0px", left: "0px" } : undefined;
+
+  return (
+    <div class="pop-wrap">
+      <button
+        type="button"
+        class="chip"
+        ref={btn}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-label={label}
+        onClick={() => (open ? close(false) : setOpen(true))}
+        onKeyDown={(e) => {
+          if (e.key === "ArrowDown" && !open) {
+            e.preventDefault();
+            setOpen(true);
+          }
+        }}
+      >
+        {trigger}
+      </button>
+      {open && (
+        <>
+          <div class="scrim pop-scrim" onClick={() => close(false)} />
+          <div class="pop" role="menu" aria-label={title} tabIndex={-1} ref={panel} style={style} onKeyDown={onKey}>
+            <p class="eyebrow pop-title">{title}</p>
+            {children(close)}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+function matches(o: ModelOption, m: string) {
+  return o.value === m || o.resolved === m;
+}
+
+const EFFORTS: EffortLevel[] = ["low", "medium", "high", "xhigh", "max"];
+
+function ModelPicker({ conv }: { conv: Conversation }) {
+  const list = models.value[conv.account];
+  const [more, setMore] = useState(false);
+  useEffect(() => {
+    void loadModels(conv.account);
+  }, [conv.account]);
+  const current = list?.find((o) => matches(o, conv.model));
+  const featured = list?.filter((o) => o.featured) ?? [];
+  const rest = list?.filter((o) => !o.featured) ?? [];
+  const busy = conv.state === "running" || conv.state === "waiting_approval";
+  const levels = EFFORTS.filter((l) => current?.effortLevels.includes(l));
+  const name = current?.label ?? conv.model;
+  const effortText = levels.length && conv.effort ? effortLabel(conv.effort) : "";
+  return (
+    <Pop
+      label={`Model: ${name}${effortText ? `, ${effortText} effort` : ""}. Change model, effort, or thinking`}
+      title="Model"
+      trigger={
+        <span class="chip-t">
+          {name}
+          {effortText && <span class="chip-sub"> · {effortText}</span>}
+          <Icon name="down" size={14} />
+        </span>
+      }
+    >
+      {(close) => (
+        <div class="menu">
+          {!list && <p class="quiet menu-note">Loading models.</p>}
+          {featured.map((o) => (
+            <ModelRow key={o.value} o={o} on={matches(o, conv.model)} onPick={() => (setModel(o.value), close())} />
+          ))}
+          {rest.length > 0 && (
+            <>
+              <button type="button" role="menuitem" class="menu-row more" aria-expanded={more} onClick={() => setMore(!more)}>
+                <span>More models</span>
+                <span class="mono muted num">{rest.length}</span>
+              </button>
+              {more && rest.map((o) => <ModelRow key={o.value} o={o} on={matches(o, conv.model)} onPick={() => (setModel(o.value), close())} />)}
+            </>
+          )}
+          {levels.length > 0 && (
+            <div class="menu-sec">
+              <p class="eyebrow">Effort</p>
+              <div class="seg menu-seg" role="group" aria-label="Effort">
+                {[null, ...levels].map((l) => (
+                  <button
+                    key={l ?? "default"}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={conv.effort === l}
+                    class={conv.effort === l ? "on" : ""}
+                    onClick={() => setEffort(l)}
+                  >
+                    {effortLabel(l)}
+                  </button>
+                ))}
+              </div>
+              <p class="menu-hint">Higher effort thinks longer and costs more of your quota.</p>
+            </div>
+          )}
+          <div class="menu-sec">
+            <button
+              type="button"
+              role="menuitemcheckbox"
+              aria-checked={conv.thinkingDisplay === "summarized"}
+              class="menu-row toggle"
+              onClick={() => setThinkingDisplay(conv.thinkingDisplay === "summarized" ? "omitted" : "summarized")}
+            >
+              <span class="menu-main">
+                <span>Show thinking</span>
+                <span class="menu-hint">Summaries of Claude’s reasoning appear above each reply.</span>
+              </span>
+              <span class={`switch ${conv.thinkingDisplay === "summarized" ? "on" : ""}`} aria-hidden="true">
+                <i />
+              </span>
+            </button>
+          </div>
+          {busy && <p class="menu-note">Changes apply from the next turn.</p>}
+        </div>
+      )}
+    </Pop>
+  );
+}
+
+function ModelRow({ o, on, onPick }: { o: ModelOption; on: boolean; onPick: () => void }) {
+  return (
+    <button type="button" class={`menu-row two ${on ? "on" : ""}`} role="menuitemradio" aria-checked={on} onClick={onPick}>
+      <span class="menu-main">
+        <span>{o.label}</span>
+        {o.description && <span class="menu-hint">{o.description}</span>}
+      </span>
+      {on && <Icon name="check" size={16} />}
+    </button>
+  );
+}
+
+export function acctTone(a: Account): string {
+  return a === "personal" ? "plum" : "sage";
+}
+
+function statusLine(a: AccountState): string {
+  if (a.status === "rejected") {
+    const r = resetOf(a);
+    return `Quota reached${r ? `. Resets at ${fmtClock(r)}` : ""}`;
+  }
+  const fh = a.windows.five_hour;
+  const sd = a.windows.seven_day;
+  const parts = [];
+  if (fh) parts.push(`5 h ${pct(fh.utilization)}`);
+  if (sd) parts.push(`7 d ${pct(sd.utilization)}`);
+  const head = a.status === "allowed_warning" ? "Running low" : a.status === "allowed" ? "Available" : "Status unknown";
+  return parts.length ? `${head} · ${parts.join(" · ")}` : head;
+}
+
+function AccountPicker({ conv }: { conv: Conversation }) {
+  const acct = activeAccount.value;
+  const busy = conv.state === "running" || conv.state === "waiting_approval";
+  const label = acct?.label ?? (conv.account === "personal" ? "Personal" : "Work");
+  return (
+    <Pop
+      label={`Account: ${label}. Change account`}
+      title="Account"
+      trigger={
+        <span class={`chip-t acct ${acctTone(conv.account)}`}>
+          <span class="dot" aria-hidden="true" />
+          {label}
+          <Icon name="down" size={14} />
+        </span>
+      }
+    >
+      {(close) => (
+        <div class="menu">
+          {(["personal", "work"] as Account[]).map((k) => {
+            const a = accounts.value.find((x) => x.account === k);
+            const on = conv.account === k;
+            return (
+              <button
+                key={k}
+                type="button"
+                class={`menu-row two ${on ? "on" : ""}`}
+                role="menuitemradio"
+                aria-checked={on}
+                disabled={!on && busy}
+                onClick={() => {
+                  if (!on) switchAccount(k);
+                  close();
+                }}
+              >
+                <span class="menu-main">
+                  <span class={`acct-name ${acctTone(k)}`}>
+                    <span class="dot" aria-hidden="true" />
+                    {a?.label ?? (k === "personal" ? "Personal" : "Work")}
+                    {a?.plan && <span class="mono muted menu-sub"> {a.plan}</span>}
+                  </span>
+                  <span class={`mono menu-status ${a?.status === "rejected" ? "bad" : a?.status === "allowed_warning" ? "warn" : ""}`}>
+                    {a ? statusLine(a) : "Status unknown"}
+                  </span>
+                </span>
+                {on && <Icon name="check" size={16} />}
+              </button>
+            );
+          })}
+          {busy && <p class="menu-note">Stop the current turn to switch accounts.</p>}
+        </div>
+      )}
+    </Pop>
+  );
+}
+
+function Meter({ label, w }: { label: string; w?: { utilization: number; status: string; resetsAt?: number } }) {
+  if (!w) return null;
+  const u = Math.min(1, Math.max(0, w.utilization));
+  return (
+    <span
+      class={`meter ${w.status}`}
+      title={`${label} window: ${pct(u)} used${w.resetsAt ? `, resets ${fmtClock(w.resetsAt)}` : ""}`}
+      role="img"
+      aria-label={`${label} window ${pct(u)} used${w.status === "rejected" ? ", limit reached" : w.status === "allowed_warning" ? ", running low" : ""}`}
+    >
+      <span class="mono meter-l">{label}</span>
+      <span class="meter-bar" aria-hidden="true">
+        <i style={{ width: `${Math.max(2, u * 100)}%` }} />
+      </span>
+      <span class="mono num meter-v">{pct(u)}</span>
+    </span>
+  );
+}
+
+export function Header({ conv }: { conv: Conversation | null }) {
+  const acct = activeAccount.value;
+  const cs = connState.value;
+  return (
+    <header class="head">
+      <div class="head-row">
+        <button type="button" class="iconbtn narrow-only" aria-label="Conversations" onClick={() => (sidebarOpen.value = true)}>
+          <Icon name="menu" size={22} />
+        </button>
+        <h1 class="head-title" title={conv?.title}>
+          {conv ? conv.title || "Untitled" : "Claude bot"}
+        </h1>
+        <button type="button" class="iconbtn narrow-only" aria-label="New conversation" onClick={() => void newConversation()}>
+          <Icon name="plus" size={22} />
+        </button>
+        <button type="button" class="iconbtn" aria-label="Settings" onClick={() => (settingsOpen.value = true)}>
+          <Icon name="sliders" size={20} />
+        </button>
+      </div>
+      <div class="head-strip">
+        {conv && (
+          <>
+            <AccountPicker conv={conv} />
+            <ModelPicker conv={conv} />
+            {acct && (
+              <span class="meters">
+                <Meter label="5H" w={acct.windows.five_hour} />
+                <Meter label="7D" w={acct.windows.seven_day} />
+              </span>
+            )}
+          </>
+        )}
+        <span class={`conn mono ${cs}`} role="status">
+          <span class="dot" aria-hidden="true" />
+          <span class="conn-t">{cs === "open" ? "Live" : cs === "connecting" ? "Connecting" : "Offline"}</span>
+        </span>
+      </div>
+      {conv?.state === "running" && <div class="progress" role="presentation" />}
+    </header>
+  );
+}

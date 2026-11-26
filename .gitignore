@@ -1,0 +1,16 @@
+node_modules/
+.DS_Store
+
+# Runtime state: SQLite database, VAPID keys, uploads.
+data/
+*.sqlite
+*.sqlite-*
+.env
+.env.*
+
+# The bot's working folder; only its instructions are tracked.
+workspace/*
+!workspace/.claude/
+
+# Prebuilt Shiki, KaTeX, and Mermaid bundles; deploy/deploy.sh rebuilds them.
+web/public/vendor/

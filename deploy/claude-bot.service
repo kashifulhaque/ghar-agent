@@ -1,0 +1,29 @@
+# systemd user unit for the Claude bot server on bazzite.
+# Install at ~/.config/systemd/user/claude-bot.service, then run:
+#   systemctl --user daemon-reload && systemctl --user enable --now claude-bot
+# Linger must be on (loginctl enable-linger ifkash) so it starts at boot.
+[Unit]
+Description=Claude bot (Agent SDK server behind bot.ifkash.dev)
+After=network-online.target
+
+[Service]
+WorkingDirectory=%h/claude-bot
+ExecStart=/home/linuxbrew/.linuxbrew/bin/bun src/server.ts
+Environment=HOST=127.0.0.1
+Environment=PORT=8787
+Environment=PUBLIC_ORIGIN=https://bot.ifkash.dev
+Environment=RP_ID=bot.ifkash.dev
+Environment=NODE_ENV=production
+Environment=PATH=%h/.local/bin:/home/linuxbrew/.linuxbrew/bin:/usr/local/bin:/usr/bin:/bin
+# Optional overrides, for example MAX_LIVE_QUERIES or VAPID_SUBJECT.
+EnvironmentFile=-%h/.config/claude-bot/env
+# The bot never needs sudo or other setuid programs.
+NoNewPrivileges=yes
+UMask=0077
+Restart=on-failure
+RestartSec=5
+# Give running turns a moment to stop cleanly.
+TimeoutStopSec=20
+
+[Install]
+WantedBy=default.target

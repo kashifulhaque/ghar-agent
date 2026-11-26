@@ -1,0 +1,26 @@
+# Podman Quadlet for the Claude bot's Caddy on bazzite.
+# Install at /etc/containers/systemd/claude-bot-caddy.container, then run:
+#   sudo systemctl daemon-reload && sudo systemctl start claude-bot-caddy
+[Unit]
+Description=Caddy TLS proxy for the Claude bot (bot.ifkash.dev)
+Wants=network-online.target tailscaled.service
+After=network-online.target tailscaled.service
+
+[Container]
+ContainerName=claude-bot-caddy
+# Built locally from deploy/Containerfile.caddy.
+Image=localhost/claude-bot-caddy:latest
+Network=host
+EnvironmentFile=/etc/claude-bot/caddy.env
+Volume=/etc/claude-bot/Caddyfile:/etc/caddy/Caddyfile:ro,Z
+Volume=claude-bot-caddy-data:/data
+Volume=claude-bot-caddy-config:/config
+
+[Service]
+# Caddy can't bind 192.168.1.4 or 100.115.46.42 until Wi-Fi and Tailscale are
+# up, so keep retrying.
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

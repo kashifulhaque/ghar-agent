@@ -1,0 +1,65 @@
+# Caddy for the Claude bot on bazzite. Installed at /etc/claude-bot/Caddyfile
+# and run by the claude-bot-caddy Podman Quadlet (host network, rootful).
+#
+# TLS_MODE in /etc/claude-bot/caddy.env picks the certificate source:
+#   internal    Caddy's own CA. Browsers don't trust it; for testing only.
+#   cloudflare  Let's Encrypt through a Cloudflare DNS-01 challenge. Needs
+#               CF_API_TOKEN with Zone:Read and DNS:Edit on ifkash.dev.
+
+{
+	auto_https disable_redirects
+	servers {
+		protocols h1 h2
+	}
+}
+
+(tls_internal) {
+	tls internal
+}
+
+(tls_cloudflare) {
+	tls {
+		dns cloudflare {env.CF_API_TOKEN}
+		resolvers 1.1.1.1
+	}
+}
+
+{$BOT_HOST:bot.ifkash.dev} {
+	# Listen only on the LAN and Tailscale addresses, never on IPv6 or 0.0.0.0.
+	bind 192.168.1.4 100.115.46.42
+
+	import tls_{$TLS_MODE:internal}
+
+	# LAN clients, and VPN clients after NAT on ifkash-vm. Everyone else,
+	# including other tailnet devices, gets the connection dropped.
+	@outside not remote_ip 192.168.1.0/24 100.66.123.74/32
+	abort @outside
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+		# The app's API sets its own policy; this covers the HTML page and the
+		# static files, which Bun serves without custom headers.
+		?Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self' wss://{$BOT_HOST:bot.ifkash.dev}; worker-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'"
+		?X-Content-Type-Options "nosniff"
+		?Referrer-Policy "no-referrer"
+	}
+
+	# Access log without enrollment tokens. Caddy already redacts cookies.
+	log {
+		output stdout
+		format filter {
+			wrap console
+			fields {
+				request>uri query {
+					delete token
+				}
+			}
+		}
+	}
+
+	reverse_proxy 127.0.0.1:8787 {
+		flush_interval -1
+		stream_close_delay 5m
+	}
+}

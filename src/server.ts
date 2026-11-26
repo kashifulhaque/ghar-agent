@@ -1,0 +1,377 @@
+import { existsSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { z } from "zod";
+import { AccountManager } from "./agent/accounts.ts";
+import { buildDeniedTest, FileIndex } from "./files.ts";
+import { MAX_UPLOAD_BYTES } from "./uploads.ts";
+import { type QueryFn, SessionManager, UserError } from "./agent/session.ts";
+import { Auth, AuthError, RateLimiter } from "./auth/passkey.ts";
+import { Bus } from "./bus.ts";
+import { type Config, loadConfig } from "./config.ts";
+import { openDb } from "./db/index.ts";
+import { Store } from "./db/store.ts";
+import { SECURITY_HEADERS, clientIp, isAllowedPushEndpoint, json, requestOriginOk } from "./http/security.ts";
+import { log, logError } from "./log.ts";
+import { PushService } from "./push.ts";
+import type { Account, Health } from "./shared/protocol.ts";
+import { Hub, type WsData } from "./ws/hub.ts";
+
+const repoRoot = resolve(import.meta.dir, "..");
+
+class HttpError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+type RouteRequest = Request & { params?: Record<string, string> };
+
+async function readJson<T extends z.ZodType>(req: Request, schema: T): Promise<z.infer<T>> {
+  let raw: unknown;
+  try {
+    raw = await req.json();
+  } catch {
+    throw new HttpError(400, "The request body isn't valid JSON.");
+  }
+  const parsed = schema.safeParse(raw);
+  if (!parsed.success) throw new HttpError(400, "The request body isn't valid.");
+  return parsed.data;
+}
+
+const accountSchema = z.enum(["personal", "work"]);
+const effortSchema = z.enum(["low", "medium", "high", "xhigh", "max"]);
+const thinkingSchema = z.enum(["summarized", "omitted"]);
+
+function contentDisposition(kind: string, name: string): string {
+  const ascii = name.replace(/[^\x20-\x7e]|["\\]/g, "_");
+  return `${kind === "image" ? "inline" : "attachment"}; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(name)}`;
+}
+
+export interface AppOptions {
+  queryFn?: QueryFn;
+  /** Overrides the UI entry for tests. Defaults to web/index.html when it exists. */
+  ui?: unknown;
+}
+
+export async function createApp(cfg: Config, options: AppOptions = {}) {
+  const db = openDb(join(cfg.dataDir, "bot.sqlite"));
+  const store = new Store(db);
+  const bus = new Bus();
+  const accounts = new AccountManager(store, cfg, (list) => bus.accounts(list));
+  const sessions = new SessionManager({ cfg, store, accounts, bus, queryFn: options.queryFn });
+  const auth = new Auth(cfg, store);
+  const push = new PushService(cfg, store);
+  const hub = new Hub({ cfg, auth, store, sessions, accounts, push });
+  bus.attach(hub);
+  sessions.recover();
+
+  const files = new FileIndex({
+    roots: [cfg.workspaceDir, cfg.homeDir],
+    home: cfg.homeDir,
+    denied: buildDeniedTest(cfg.homeDir, [cfg.dataDir]),
+  });
+  const authLimiter = new RateLimiter(20, 60_000);
+  // Assigned after Bun.serve starts. Handlers run only once the server is up.
+  let server!: ReturnType<typeof Bun.serve<WsData>>;
+
+  /** Wraps a handler with the origin check, authentication, and error mapping. */
+  const api =
+    (handler: (req: RouteRequest) => Response | Promise<Response>, opts: { public?: boolean; limited?: boolean } = {}) =>
+    async (req: Request): Promise<Response> => {
+      try {
+        if (!requestOriginOk(req, cfg)) throw new HttpError(403, "The request origin isn't allowed.");
+        if (opts.limited && !authLimiter.allow(clientIp(server.requestIP(req)?.address, req.headers.get("x-forwarded-for")))) throw new HttpError(429, "Too many attempts. Try again soon.");
+        if (!opts.public && !auth.isAuthenticated(req)) throw new HttpError(401, "Sign in first.");
+        return await handler(req as RouteRequest);
+      } catch (err) {
+        if (err instanceof HttpError || err instanceof AuthError || err instanceof UserError) {
+          const status = err instanceof UserError ? 400 : err.status;
+          return json({ error: err.message }, status);
+        }
+        logError(`${req.method} ${new URL(req.url).pathname} failed`, err);
+        return json({ error: "The server hit an unexpected error." }, 500);
+      }
+    };
+
+  const withCookie = (cookie: string) => ({ "Set-Cookie": cookie });
+  const param = (req: RouteRequest, name: string) => req.params?.[name] ?? "";
+
+  const health = (): Health => {
+    let dbOk = true;
+    try {
+      db.query("SELECT 1").get();
+    } catch {
+      dbOk = false;
+    }
+    const entry = (a: Account) => ({
+      loggedIn: accounts.loggedIn(a),
+      credentialExpiresAt: accounts.state(a).credentialExpiresAt,
+    });
+    return {
+      ok: dbOk,
+      db: dbOk,
+      liveQueries: sessions.liveCount(),
+      maxLiveQueries: cfg.maxLiveQueries,
+      accounts: { personal: entry("personal"), work: entry("work") },
+      version: cfg.version,
+    };
+  };
+
+  // The UI entry is imported at run time so the server still starts before web/ exists.
+  let ui = options.ui;
+  const uiEntry = join(repoRoot, "web", "index.html");
+  if (ui === undefined && existsSync(uiEntry)) ui = (await import(uiEntry)).default;
+  const uiRoute = ui ?? (() => new Response("The web UI isn't built yet.", { status: 503, headers: SECURITY_HEADERS }));
+
+  // Files in web/public need fixed root URLs, which Bun's HTML bundle can't
+  // give them: PWA files, and the prebuilt KaTeX, Mermaid, and Shiki bundles.
+  const publicDir = resolve(repoRoot, "web", "public");
+  const publicFile = async (req: Request): Promise<Response> => {
+    let path: string;
+    try {
+      path = decodeURIComponent(new URL(req.url).pathname);
+    } catch {
+      return new Response("Not found.", { status: 404, headers: SECURITY_HEADERS });
+    }
+    const full = resolve(publicDir, `.${path}`);
+    const file = Bun.file(full);
+    if (!full.startsWith(`${publicDir}/`) || path.includes("\0") || !(await file.exists())) {
+      return new Response("Not found.", { status: 404, headers: SECURITY_HEADERS });
+    }
+    const types: Record<string, string> = {
+      ".webmanifest": "application/manifest+json",
+      ".js": "text/javascript; charset=utf-8",
+      ".css": "text/css; charset=utf-8",
+      ".woff2": "font/woff2",
+      ".svg": "image/svg+xml",
+    };
+    const ext = full.slice(full.lastIndexOf("."));
+    // Chunks and fonts with a content hash in the name never change. Entry
+    // files such as /vendor/mermaid.js keep their names, so they revalidate.
+    const immutable = /-[a-z0-9]{8}\.[a-z0-9]+$/.test(path) || path.startsWith("/katex/fonts/");
+    return new Response(file, {
+      headers: {
+        ...SECURITY_HEADERS,
+        "Content-Type": types[ext] ?? (file.type || "application/octet-stream"),
+        "Cache-Control": immutable ? "public, max-age=31536000, immutable" : "no-cache",
+        ...(path === "/sw.js" ? { "Service-Worker-Allowed": "/" } : {}),
+      },
+    });
+  };
+
+  const routes = {
+    "/": uiRoute,
+    "/enroll": uiRoute,
+    "/manifest.webmanifest": { GET: publicFile },
+    "/sw.js": { GET: publicFile },
+    "/icons/*": { GET: publicFile },
+    "/katex/*": { GET: publicFile },
+    "/vendor/*": { GET: publicFile },
+    "/healthz": { GET: () => json(health()) },
+    "/api/session": { GET: api((req) => json(auth.sessionInfo(req)), { public: true }) },
+
+    "/api/auth/login/options": { POST: api(async () => json(await auth.loginOptions()), { public: true, limited: true }) },
+    "/api/auth/login/verify": {
+      POST: api(
+        async (req) => {
+          const body = await readJson(req, z.looseObject({ id: z.string() }));
+          const cookie = await auth.loginVerify(body as never);
+          return json({ ok: true }, 200, withCookie(cookie));
+        },
+        { public: true, limited: true },
+      ),
+    },
+    "/api/auth/register/options": {
+      POST: api(
+        async (req) => {
+          const body = await readJson(req, z.object({ token: z.string().min(1).max(200) }));
+          return json(await auth.registerOptions(body.token));
+        },
+        { public: true, limited: true },
+      ),
+    },
+    "/api/auth/register/verify": {
+      POST: api(
+        async (req) => {
+          const body = await readJson(
+            req,
+            z.object({
+              token: z.string().min(1).max(200),
+              label: z.string().max(80).optional(),
+              response: z.looseObject({ id: z.string() }),
+            }),
+          );
+          const cookie = await auth.registerVerify(body.token, body.label, body.response as never);
+          return json({ ok: true }, 200, withCookie(cookie));
+        },
+        { public: true, limited: true },
+      ),
+    },
+    "/api/auth/logout": {
+      POST: api((req) => json({ ok: true }, 200, withCookie(auth.logout(req))), { public: true }),
+    },
+
+    "/api/conversations": {
+      GET: api((req) => json(sessions.list(new URL(req.url).searchParams.get("archived") === "1"))),
+      POST: api(async (req) => {
+        const body = await readJson(
+          req,
+          z.object({
+            model: z.string().min(1).max(100).optional(),
+            account: accountSchema.optional(),
+            effort: effortSchema.nullable().optional(),
+            thinkingDisplay: thinkingSchema.optional(),
+          }),
+        );
+        return json(sessions.createConversation(body));
+      }),
+    },
+    "/api/conversations/:id": {
+      PATCH: api(async (req) => {
+        const body = await readJson(
+          req,
+          z.object({
+            title: z.string().min(1).max(200).optional(),
+            pinned: z.boolean().optional(),
+            archived: z.boolean().optional(),
+          }),
+        );
+        return json(sessions.patchConversation(param(req, "id"), body));
+      }),
+    },
+    "/api/conversations/:id/events": {
+      GET: api((req) => {
+        const id = param(req, "id");
+        if (!sessions.snapshot(id)) throw new HttpError(404, "That conversation doesn't exist.");
+        const q = new URL(req.url).searchParams;
+        const after = Math.max(0, Number.parseInt(q.get("after") ?? "0", 10) || 0);
+        const limit = Math.min(1000, Math.max(1, Number.parseInt(q.get("limit") ?? "500", 10) || 500));
+        return json(store.listEvents(id, after, limit));
+      }),
+    },
+    "/api/approvals": { GET: api(() => json(sessions.broker.pendingApprovals())) },
+    "/api/accounts": { GET: api(() => json(accounts.list())) },
+    "/api/models": {
+      GET: api((req) => {
+        const requested = new URL(req.url).searchParams.get("account") ?? cfg.defaultAccount;
+        const parsed = accountSchema.safeParse(requested);
+        if (!parsed.success) throw new HttpError(400, "The account must be personal or work.");
+        return json(sessions.models(parsed.data));
+      }),
+    },
+    "/api/uploads": {
+      POST: api(async (req) => {
+        const conversationId = new URL(req.url).searchParams.get("conversationId") ?? "";
+        if (!sessions.snapshot(conversationId)) throw new HttpError(404, "That conversation doesn't exist.");
+        const length = Number(req.headers.get("content-length") ?? 0);
+        if (length > MAX_UPLOAD_BYTES + 1024 * 1024) throw new HttpError(413, "The file is larger than 25 MB.");
+        let form: FormData;
+        try {
+          form = await req.formData();
+        } catch {
+          throw new HttpError(400, "The upload isn't a valid multipart form.");
+        }
+        const file = form.get("file");
+        if (!(file instanceof File)) throw new HttpError(400, 'The form needs a "file" field.');
+        return json(await sessions.uploads.save(conversationId, file));
+      }),
+    },
+    "/api/uploads/:id": {
+      GET: api((req) => {
+        const upload = sessions.uploads.find(param(req, "id"));
+        if (!upload) throw new HttpError(404, "That upload doesn't exist.");
+        return new Response(Bun.file(upload.path), {
+          headers: {
+            ...SECURITY_HEADERS,
+            "Content-Type": upload.mime,
+            "Content-Disposition": contentDisposition(upload.kind, upload.name),
+            "Cache-Control": "private, max-age=3600",
+          },
+        });
+      }),
+    },
+    "/api/files": {
+      GET: api((req) => json(files.search(new URL(req.url).searchParams.get("q") ?? "", 50))),
+    },
+    "/api/commands": {
+      GET: api((req) => json(sessions.commands(new URL(req.url).searchParams.get("conversationId") ?? undefined))),
+    },
+    "/api/push/key": { GET: api(() => json({ publicKey: push.publicKey })) },
+    "/api/push/subscribe": {
+      POST: api(async (req) => {
+        const body = await readJson(
+          req,
+          z.object({
+            endpoint: z.url().max(2000).refine(isAllowedPushEndpoint, "The push service is not supported."),
+            expirationTime: z.number().nullable().optional(),
+            keys: z.object({ p256dh: z.string().max(500), auth: z.string().max(500) }),
+          }),
+        );
+        store.savePushSubscription(body.endpoint, body);
+        return json({ ok: true });
+      }),
+    },
+    "/api/push/unsubscribe": {
+      POST: api(async (req) => {
+        const body = await readJson(req, z.object({ endpoint: z.string().max(2000) }));
+        store.deletePushSubscription(body.endpoint);
+        return json({ ok: true });
+      }),
+    },
+  };
+
+  server = Bun.serve<WsData>({
+    hostname: cfg.host,
+    port: cfg.port,
+    maxRequestBodySize: MAX_UPLOAD_BYTES + 5 * 1024 * 1024,
+    routes: routes as never,
+    fetch(req, srv) {
+      const { pathname } = new URL(req.url);
+      if (pathname === "/ws") return hub.upgrade(req, srv) ?? undefined;
+      return new Response("Not found", { status: 404, headers: SECURITY_HEADERS });
+    },
+    websocket: hub.websocket,
+    error(err) {
+      logError("Unhandled server error", err);
+      return json({ error: "The server hit an unexpected error." }, 500);
+    },
+  });
+
+  log(`Claude bot ${cfg.version} listening on http://${cfg.host}:${server.port}`, {
+    origin: cfg.publicOrigin,
+    auth: cfg.devNoAuth ? "DISABLED (dev)" : "passkey",
+  });
+
+  return {
+    server,
+    store,
+    sessions,
+    hub,
+    auth,
+    accounts,
+    async stop() {
+      sessions.shutdown();
+      await server.stop(true);
+      db.close();
+    },
+  };
+}
+
+if (import.meta.main) {
+  const cfg = loadConfig();
+  const app = await createApp(cfg);
+  let stopping = false;
+  const shutdown = async (signal: string) => {
+    if (stopping) return;
+    stopping = true;
+    log(`Received ${signal}. Shutting down.`);
+    await app.stop();
+    process.exit(0);
+  };
+  process.on("SIGINT", () => void shutdown("SIGINT"));
+  process.on("SIGTERM", () => void shutdown("SIGTERM"));
+}
+

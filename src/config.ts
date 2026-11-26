@@ -1,0 +1,161 @@
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
+import { generateVAPIDKeys } from "web-push";
+import type { Account } from "./shared/protocol.ts";
+
+export interface VapidConfig {
+  publicKey: string;
+  privateKey: string;
+  subject: string;
+}
+
+export interface Config {
+  host: string;
+  port: number;
+  publicOrigin: string;
+  rpId: string;
+  rpName: string;
+  /** The folder that holds the server code. The agent cannot edit it. */
+  repoDir: string;
+  /** The real path of the home folder, used by @ mention search. */
+  homeDir: string;
+  dataDir: string;
+  workspaceDir: string;
+  personalConfigDir: string;
+  workConfigDir: string;
+  defaultModel: string;
+  defaultAccount: Account;
+  maxLiveQueries: number;
+  idleCloseMs: number;
+  approvalTimeoutMs: number;
+  sessionDays: number;
+  devNoAuth: boolean;
+  /** True when the public origin uses HTTPS, which the session cookie needs. */
+  secureCookies: boolean;
+  cookieName: string;
+  vapid: VapidConfig;
+  version: string;
+}
+
+type Env = Record<string, string | undefined>;
+
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
+const repoRoot = resolve(import.meta.dir, "..");
+
+export function isLoopbackHost(host: string): boolean {
+  return LOOPBACK_HOSTS.has(host);
+}
+
+function intFrom(env: Env, key: string, fallback: number): number {
+  const raw = env[key];
+  if (raw === undefined || raw === "") return fallback;
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value <= 0) {
+    throw new Error(`${key} must be a positive number, but it is "${raw}".`);
+  }
+  return value;
+}
+
+/** Resolves symlinks when the path exists, so the SDK and the server agree on it. */
+function realIfExists(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return path;
+  }
+}
+
+function ensureDir(path: string, mode?: number): string {
+  mkdirSync(path, { recursive: true, ...(mode !== undefined && { mode }) });
+  if (mode !== undefined) chmodSync(path, mode);
+  return realpathSync(path);
+}
+
+function readVersion(): string {
+  try {
+    const pkg = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8"));
+    return typeof pkg.version === "string" ? pkg.version : "0.1.0";
+  } catch {
+    return "0.1.0";
+  }
+}
+
+function loadVapid(env: Env, dataDir: string, origin: string, rpId: string): VapidConfig {
+  const subject =
+    env.VAPID_SUBJECT ?? (origin.startsWith("https://") ? origin : `mailto:admin@${rpId}`);
+  if (env.VAPID_PUBLIC_KEY && env.VAPID_PRIVATE_KEY) {
+    return { publicKey: env.VAPID_PUBLIC_KEY, privateKey: env.VAPID_PRIVATE_KEY, subject };
+  }
+  const file = join(dataDir, "vapid.json");
+  if (existsSync(file)) {
+    const saved = JSON.parse(readFileSync(file, "utf8"));
+    return { publicKey: saved.publicKey, privateKey: saved.privateKey, subject };
+  }
+  const keys = generateVAPIDKeys();
+  writeFileSync(file, JSON.stringify(keys), { mode: 0o600 });
+  chmodSync(file, 0o600);
+  return { ...keys, subject };
+}
+
+/** Builds the configuration from environment variables and creates the data and workspace folders. */
+export function loadConfig(env: Env = process.env): Config {
+  const host = env.HOST ?? "127.0.0.1";
+  const publicOrigin = (env.PUBLIC_ORIGIN ?? "https://bot.ifkash.dev").replace(/\/+$/, "");
+  const devNoAuth = env.DEV_NO_AUTH === "1";
+
+  if (devNoAuth) {
+    let originHost = "";
+    try {
+      originHost = new URL(publicOrigin).hostname;
+    } catch {
+      // An unparsable origin fails the check below.
+    }
+    const localOrigin = publicOrigin.startsWith("http://") && (originHost === "localhost" || originHost === "127.0.0.1");
+    if (env.NODE_ENV === "production") {
+      throw new Error("DEV_NO_AUTH=1 is not allowed when NODE_ENV=production. Unset DEV_NO_AUTH.");
+    }
+    if (!isLoopbackHost(host) || !localOrigin) {
+      throw new Error(
+        "DEV_NO_AUTH=1 is allowed only when HOST is a loopback address and PUBLIC_ORIGIN " +
+          "is http://localhost or http://127.0.0.1. Unset DEV_NO_AUTH or fix HOST and PUBLIC_ORIGIN.",
+      );
+    }
+  }
+
+  const rpId = env.RP_ID ?? "bot.ifkash.dev";
+  const home = env.HOME ?? homedir();
+  const dataDir = ensureDir(env.DATA_DIR ?? join(repoRoot, "data"), 0o700);
+  const workspaceDir = ensureDir(env.WORKSPACE_DIR ?? join(repoRoot, "workspace"));
+  const defaultAccount = (env.DEFAULT_ACCOUNT ?? "personal") as Account;
+  if (defaultAccount !== "personal" && defaultAccount !== "work") {
+    throw new Error(`DEFAULT_ACCOUNT must be "personal" or "work", but it is "${defaultAccount}".`);
+  }
+  const secureCookies = publicOrigin.startsWith("https://");
+
+  return {
+    host,
+    port: intFrom(env, "PORT", 8787),
+    publicOrigin,
+    rpId,
+    rpName: env.RP_NAME ?? "Claude bot",
+    repoDir: repoRoot,
+    homeDir: realIfExists(home),
+    dataDir,
+    workspaceDir,
+    personalConfigDir: realIfExists(env.PERSONAL_CONFIG_DIR ?? join(home, ".claude-personal")),
+    workConfigDir: realIfExists(env.WORK_CONFIG_DIR ?? join(home, ".claude")),
+    defaultModel: env.DEFAULT_MODEL ?? "sonnet",
+    defaultAccount,
+    maxLiveQueries: intFrom(env, "MAX_LIVE_QUERIES", 4),
+    idleCloseMs: intFrom(env, "IDLE_CLOSE_MS", 15 * 60 * 1000),
+    approvalTimeoutMs: intFrom(env, "APPROVAL_TIMEOUT_MS", 30 * 60 * 1000),
+    sessionDays: intFrom(env, "SESSION_DAYS", 30),
+    devNoAuth,
+    secureCookies,
+    cookieName: secureCookies ? "__Host-cb_session" : "cb_session",
+    vapid: loadVapid(env, dataDir, publicOrigin, rpId),
+    version: readVersion(),
+  };
+}
+
