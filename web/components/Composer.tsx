@@ -15,7 +15,7 @@ import {
   uploads,
   type Upload,
 } from "../lib/composer.ts";
-import { drafts, pendingForActive, sendClient, sendOrStart, showToast } from "../lib/store.ts";
+import { bots, drafts, pendingForActive, sendClient, sendOrStart, showToast } from "../lib/store.ts";
 import { startVoice, voiceSupported } from "../lib/voice.ts";
 import { fmtSize } from "./Attachments.tsx";
 import { Icon } from "./Icon.tsx";
@@ -428,7 +428,9 @@ export function Composer({ conv }: { conv: Conversation | null }) {
     : running
       ? "Working. Stop to interrupt."
       : conv
-        ? "Message Claude"
+        ? conv.kind === "chat"
+          ? "Message Claude"
+          : `Message ${bots.value.find((b) => b.id === conv.botId)?.name ?? "the bot"}`
         : "Start with a message";
 
   const touch = isTouchDevice();

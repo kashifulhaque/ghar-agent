@@ -17,7 +17,8 @@ for the design, decisions, and spike results.
 
 - `src/shared/protocol.ts` is the contract between the server (`src/`) and the
   UI (`web/`). Change it first, then both sides.
-- Server: `src/agent/` (SDK sessions, accounts, permissions, models, commands),
+- Server: `src/agent/` (SDK sessions, accounts, permissions, models, commands,
+  bots and routines in `bots.ts` and `schedule.ts`),
   `src/auth/` (passkeys), `src/ws/hub.ts`, `src/db/`, `src/uploads.ts`,
   `src/files.ts`.
 - UI: Preact in `web/`, PWA files in `web/public/`, mock server
@@ -27,12 +28,30 @@ for the design, decisions, and spike results.
 
 ## Check your work
 
-- `bunx tsc --noEmit -p .` and `bun test` (139 tests) on the Mac.
+- `bunx tsc --noEmit -p .` and `bun test` (170 tests) on the Mac.
 - Live checks run on `bazzite` against a no-auth dev instance; see README
   "Update the Agent SDK". `spikes/e2e.ts`, `spikes/e2e-rich.ts`, and
   `spikes/deny.ts` use both Claude accounts and cost a few cents.
 - Deploy with `deploy/deploy.sh` from the Mac. It restarts the service, which
   interrupts any running turn.
+
+## Bots, permission modes, and context (added 2026-11-26)
+
+- Bots are persistent named agents (modeled on xAI's Grok Bot). Each has a main
+  thread (`kind: "bot"`), routine runs as separate conversations
+  (`kind: "run"`), and a folder `workspace/bots/<slug>-<id>/MEMORY.md` that
+  loads into its system prompt. The chat list endpoint returns `kind: "chat"`
+  only.
+- Bot tools are an in-process MCP server named `bot` (`notify`,
+  `list_routines`, `set_routine_enabled`, `schedule_routine`).
+  `schedule_routine` asks through the broker inside its handler, so it asks
+  even in bypass mode.
+- Queries start with `allowDangerouslySkipPermissions: true` so the picker can
+  switch to bypass later. The deny rules still apply in every mode.
+- Context snapshots use `getContextUsage({ detail: "summary" })` after each
+  turn; "Count precisely" uses `"full"`.
+- Not verified live yet: auto and bypass availability on each account, and a
+  real routine run with `notify`.
 
 ## Gotchas found the hard way
 

@@ -122,6 +122,57 @@ export const MIGRATIONS: string[] = [
   );
   CREATE INDEX uploads_conversation ON uploads (conversation_id);
   `,
+  `
+  ALTER TABLE conversations ADD COLUMN permission_mode TEXT NOT NULL DEFAULT 'default';
+  ALTER TABLE conversations ADD COLUMN kind TEXT NOT NULL DEFAULT 'chat';
+  ALTER TABLE conversations ADD COLUMN bot_id TEXT;
+  ALTER TABLE conversations ADD COLUMN context TEXT;
+  CREATE INDEX conversations_bot ON conversations (bot_id, kind, created_at DESC);
+
+  CREATE TABLE bots (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    instructions TEXT NOT NULL,
+    account TEXT NOT NULL,
+    model TEXT NOT NULL,
+    effort TEXT,
+    permission_mode TEXT NOT NULL DEFAULT 'auto',
+    share_memory INTEGER NOT NULL DEFAULT 0,
+    paused INTEGER NOT NULL DEFAULT 0,
+    archived INTEGER NOT NULL DEFAULT 0,
+    thread_id TEXT NOT NULL,
+    folder TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+
+  CREATE TABLE routines (
+    id TEXT PRIMARY KEY,
+    bot_id TEXT NOT NULL REFERENCES bots (id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    prompt TEXT NOT NULL,
+    schedule TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_by TEXT NOT NULL DEFAULT 'user',
+    next_run_at TEXT,
+    last_run_at TEXT,
+    last_run_conversation_id TEXT,
+    last_status TEXT,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX routines_due ON routines (enabled, next_run_at);
+
+  CREATE TABLE bot_reports (
+    id TEXT PRIMARY KEY,
+    bot_id TEXT NOT NULL REFERENCES bots (id) ON DELETE CASCADE,
+    conversation_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    body TEXT NOT NULL,
+    level TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX bot_reports_bot ON bot_reports (bot_id, created_at DESC);
+  `,
 ];
 
 export function migrate(db: Database): void {

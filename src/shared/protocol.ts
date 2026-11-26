@@ -9,6 +9,36 @@ export type EffortLevel = "low" | "medium" | "high" | "xhigh" | "max";
 // them. Thinking itself stays on for current models either way.
 export type ThinkingDisplay = "summarized" | "omitted";
 
+// How tool calls get approved. The deny rules apply in every mode.
+// - "default": risky calls ask in the UI (Manual).
+// - "acceptEdits": file edits run without asking; other risky calls ask.
+// - "auto": a classifier approves safe calls and asks only when it can't decide.
+// - "plan": Claude explores read-only and proposes a plan for approval.
+// - "bypassPermissions": nothing asks; only the deny rules stop a call.
+export type PermissionMode = "default" | "acceptEdits" | "auto" | "plan" | "bypassPermissions";
+
+// "chat": an ordinary conversation. "bot": a bot's main thread. "run": one routine run of a bot.
+export type ConversationKind = "chat" | "bot" | "run";
+
+export interface ContextCategory {
+  id?: string; // stable SDK row ID, for example "messages"
+  name: string; // display name, for example "Messages"
+  tokens: number;
+  kind: "used" | "free" | "buffer" | "deferred";
+}
+
+// A snapshot of the context window, taken after each turn.
+export interface ContextUsage {
+  totalTokens: number;
+  maxTokens: number; // the window usage is measured against (the auto-compact window)
+  percentage: number; // 0..100+
+  model: string;
+  categories: ContextCategory[];
+  memoryFiles: { path: string; tokens: number }[];
+  detail: "summary" | "full"; // "full" counts each category with the token-count API
+  at: string; // ISO 8601
+}
+
 export interface Attachment {
   id: string; // server-generated
   name: string; // original file name
@@ -31,6 +61,10 @@ export interface Conversation {
   model: string; // alias or full ID, for example "sonnet"
   effort: EffortLevel | null; // null means the model's default
   thinkingDisplay: ThinkingDisplay;
+  permissionMode: PermissionMode;
+  kind: ConversationKind;
+  botId: string | null; // set for "bot" and "run" conversations
+  context: ContextUsage | null; // last snapshot; null before the first turn
   state: ConversationState;
   live: boolean; // true while an SDK query process is attached
   pinned: boolean;
@@ -134,7 +168,70 @@ export type UiEvent =
   | { kind: "effort_changed"; effort: EffortLevel | null }
   | { kind: "thinking_display_changed"; display: ThinkingDisplay }
   | { kind: "account_switched"; from: Account; to: Account }
+  | { kind: "permission_mode_changed"; mode: PermissionMode; requested?: PermissionMode }
+  // A bot's report, from its notify tool. In a bot's main thread it also links the run it came from.
+  | { kind: "bot_report"; report: BotReport }
+  | { kind: "routine_started"; routineId: string; name: string; runConversationId?: string }
+  | { kind: "session_reset" }
   | { kind: "notice"; level: "info" | "warning" | "error"; text: string };
+
+// ---- Bots: persistent named agents with memory and scheduled routines. ----
+
+// "interval": every N minutes. "daily": at a local time, optionally only on some weekdays
+// (0 = Sunday). "once": at one moment. Times use the server's time zone.
+export type Schedule =
+  | { kind: "interval"; minutes: number }
+  | { kind: "daily"; time: string; days?: number[] } // time "HH:MM"
+  | { kind: "once"; at: string }; // ISO 8601
+
+export interface Routine {
+  id: string;
+  botId: string;
+  name: string;
+  prompt: string;
+  schedule: Schedule;
+  enabled: boolean;
+  createdBy: "user" | "bot";
+  nextRunAt: string | null; // null when disabled or a "once" routine already ran
+  lastRunAt: string | null;
+  lastRunConversationId: string | null;
+  lastStatus: "ok" | "error" | "skipped" | null;
+  createdAt: string;
+}
+
+export interface BotReport {
+  id: string;
+  botId: string;
+  conversationId: string; // where the bot called notify
+  title: string;
+  body: string; // Markdown
+  level: "info" | "success" | "warning" | "action";
+  createdAt: string;
+}
+
+export interface Bot {
+  id: string;
+  name: string;
+  instructions: string; // standing instructions, the bot's role
+  account: Account;
+  model: string;
+  effort: EffortLevel | null;
+  permissionMode: PermissionMode; // for its thread and new runs
+  shareMemory: boolean; // reads and writes the shared memory, and sees other sharing bots' reports
+  paused: boolean; // paused bots run no routines
+  threadId: string; // its main conversation
+  folder: string; // absolute path of its folder on the server
+  createdAt: string;
+  updatedAt: string;
+}
+
+// What the Bots view lists: the bot plus its routines, latest reports, and current activity.
+export interface BotSummary extends Bot {
+  routines: Routine[];
+  reports: BotReport[]; // newest first, at most 5
+  activeRuns: number; // run conversations that are running or waiting
+  state: ConversationState; // of the main thread
+}
 
 export interface StoredEvent {
   seq: number;
@@ -163,6 +260,9 @@ export type ClientMessage =
   | { type: "set_effort"; conversationId: string; effort: EffortLevel | null }
   | { type: "set_thinking_display"; conversationId: string; display: ThinkingDisplay }
   | { type: "switch_account"; conversationId: string; account: Account }
+  | { type: "set_permission_mode"; conversationId: string; mode: PermissionMode }
+  // Recounts the context window. "full" uses the token-count API and takes a few seconds.
+  | { type: "refresh_context"; conversationId: string; detail: "summary" | "full" }
   | { type: "ping"; t: number };
 
 export type ServerMessage =
@@ -175,6 +275,7 @@ export type ServerMessage =
   | { type: "delta"; conversationId: string; text: string; channel?: "text" | "thinking" }
   | { type: "conversation"; conversation: Conversation } // created or changed
   | { type: "accounts"; accounts: AccountState[] }
+  | { type: "bots"; bots: BotSummary[] } // the whole list, after any bot, routine, or report change
   | { type: "error"; message: string; conversationId?: string }
   | { type: "pong"; t: number };
 
@@ -189,7 +290,7 @@ export type ServerMessage =
 // POST   /api/auth/register/verify       body: { token, label?, response: RegistrationResponseJSON } -> { ok: true }
 // POST   /api/auth/logout                -> { ok: true }
 // GET    /api/conversations              -> Conversation[] (newest first, archived excluded unless ?archived=1)
-// POST   /api/conversations              body: { model?, account?, effort?, thinkingDisplay? } -> Conversation
+// POST   /api/conversations              body: { model?, account?, effort?, thinkingDisplay?, permissionMode? } -> Conversation
 // PATCH  /api/conversations/:id          body: { title?, pinned?, archived? } -> Conversation
 // GET    /api/conversations/:id/events   ?after=<seq>&limit=<n> -> StoredEvent[]
 // GET    /api/approvals                  -> Approval[] (pending only)
@@ -199,6 +300,17 @@ export type ServerMessage =
 // GET    /api/uploads/:id                -> the file (for image previews and downloads)
 // GET    /api/files?q=<text>             -> FileSuggestion[] (max 50; for @ mentions)
 // GET    /api/commands?conversationId=<id> -> CommandOption[] (app commands plus Claude Code's)
+// GET    /api/bots                       -> BotSummary[]
+// POST   /api/bots                       body: BotInput -> BotSummary
+// PATCH  /api/bots/:id                   body: Partial<BotInput> & { paused? } -> BotSummary
+// DELETE /api/bots/:id                   -> { ok: true } (archives its conversations; keeps its folder)
+// POST   /api/bots/:id/reset             -> BotSummary (new session for the main thread; memory stays)
+// GET    /api/bots/:id/runs              -> Conversation[] (newest first, at most 50)
+// GET    /api/bots/:id/memory            -> { bot: string; shared: string | null }
+// POST   /api/bots/:id/routines          body: RoutineInput -> Routine
+// PATCH  /api/routines/:id               body: Partial<RoutineInput> & { enabled? } -> Routine
+// DELETE /api/routines/:id               -> { ok: true }
+// POST   /api/routines/:id/run           -> { conversationId } (runs now)
 // GET    /api/push/key                   -> { publicKey: string | null } (VAPID; null if push is off)
 // POST   /api/push/subscribe             body: PushSubscriptionJSON -> { ok: true }
 // POST   /api/push/unsubscribe           body: { endpoint } -> { ok: true }
@@ -210,11 +322,27 @@ export type ServerMessage =
 //
 // Pages: GET / (the app), GET /enroll?token=<t> (the app, enrollment view).
 
+export interface BotInput {
+  name: string;
+  instructions: string;
+  account?: Account;
+  model?: string;
+  effort?: EffortLevel | null;
+  permissionMode?: PermissionMode;
+  shareMemory?: boolean;
+}
+
+export interface RoutineInput {
+  name: string;
+  prompt: string;
+  schedule: Schedule;
+}
+
 export interface PushPayload {
   title: string;
   body: string;
   conversationId: string;
-  tag: string; // "approval:<id>" or "turn:<conversationId>"
+  tag: string; // "approval:<id>", "turn:<conversationId>", or "report:<id>"
   url: string; // path to open, for example "/?c=<conversationId>"
 }
 

@@ -72,7 +72,7 @@ describe("bounded storage", () => {
 describe("migrations", () => {
   test("sets user_version", () => {
     const db = openDb(":memory:");
-    expect((db.query("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(2);
+    expect((db.query("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(MIGRATIONS.length);
   });
 });
 

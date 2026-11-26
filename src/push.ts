@@ -2,7 +2,7 @@ import { type PushSubscription, sendNotification } from "web-push";
 import type { Config } from "./config.ts";
 import type { Store } from "./db/store.ts";
 import { logError } from "./log.ts";
-import type { PushPayload, UiEvent } from "./shared/protocol.ts";
+import type { ConversationKind, PushPayload, UiEvent } from "./shared/protocol.ts";
 
 type Subscription = PushSubscription;
 export type SendFn = (subscription: Subscription, payload: string) => Promise<unknown>;
@@ -35,7 +35,18 @@ export class PushService {
   }
 
   /** Builds the payload for an event, or null when the event never triggers a notification. */
-  payloadFor(conversationId: string, conversationTitle: string, event: UiEvent): PushPayload | null {
+  payloadFor(conversationId: string, conversationTitle: string, event: UiEvent, kind: ConversationKind = "chat"): PushPayload | null {
+    if (event.kind === "bot_report") {
+      return {
+        title: clip(`${conversationTitle}: ${event.report.title}`, 80),
+        body: clip(event.report.body.replace(/\s+/g, " ").trim() || event.report.title, 160),
+        conversationId,
+        tag: `report:${event.report.id}`,
+        url: `/?c=${conversationId}`,
+      };
+    }
+    // A routine run reports through notify. Only a failed run notifies on its own.
+    if (kind === "run" && event.kind === "turn_result" && event.ok) return null;
     if (event.kind === "approval_request") {
       return {
         title: "Approval needed",
@@ -47,7 +58,7 @@ export class PushService {
     }
     if (event.kind === "turn_result") {
       return {
-        title: event.ok ? "Reply ready" : "Turn ended with an error",
+        title: event.ok ? "Reply ready" : kind === "run" ? "Routine run failed" : "Turn ended with an error",
         body: clip(conversationTitle, 120),
         conversationId,
         tag: `turn:${conversationId}`,
@@ -63,9 +74,10 @@ export class PushService {
     conversationTitle: string,
     event: UiEvent,
     hasSubscribers: boolean,
+    kind: ConversationKind = "chat",
   ): Promise<number> {
     if (hasSubscribers) return 0;
-    const payload = this.payloadFor(conversationId, conversationTitle, event);
+    const payload = this.payloadFor(conversationId, conversationTitle, event, kind);
     if (!payload) return 0;
     const body = JSON.stringify(payload);
     let sent = 0;

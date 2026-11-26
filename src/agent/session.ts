@@ -1,5 +1,5 @@
 import { query as sdkQuery } from "@anthropic-ai/claude-agent-sdk";
-import type { Options, Query, SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
+import type { McpServerConfig, Options, Query, SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import { type Publisher, toProtocolConversation } from "../bus.ts";
 import type { Config } from "../config.ts";
 import type { ConversationInternals, Store } from "../db/store.ts";
@@ -8,11 +8,14 @@ import { log, logError } from "../log.ts";
 import { UploadService } from "../uploads.ts";
 import type {
   Account,
+  ContextUsage,
   Conversation,
   CommandOption,
+  ConversationKind,
   ConversationState,
   EffortLevel,
   ModelOption,
+  PermissionMode,
   ThinkingDisplay,
   UiEvent,
 } from "../shared/protocol.ts";
@@ -34,6 +37,24 @@ function homeSpellings(): string[] {
     return [home];
   }
 }
+
+/** What a bot adds to its conversations' queries. The bot manager implements it. */
+export interface BotRuntime {
+  /** Extra prompt text, tools, and allow rules for a bot or run conversation, or null for a plain chat. */
+  optionsFor(conv: ConversationInternals): { append: string; mcpServers: Record<string, McpServerConfig>; allowedTools: string[] } | null;
+  /** Called after each turn result in a bot or run conversation, once no turn is pending. */
+  onTurnEnd(conv: ConversationInternals, ok: boolean): void;
+  /** Called when a bot or run conversation changes, for example its state. */
+  onConversationChanged(conv: Conversation): void;
+}
+
+export const PERMISSION_MODE_LABEL: Record<PermissionMode, string> = {
+  default: "Manual",
+  acceptEdits: "Accept edits",
+  auto: "Auto",
+  plan: "Plan",
+  bypassPermissions: "Bypass",
+};
 
 export type QueryFn = (params: { prompt: AsyncIterable<SDKUserMessage>; options?: Options }) => Query;
 
@@ -83,6 +104,8 @@ interface Live {
   input: InputQueue;
   /** Turns the user sent that have no result yet. */
   pendingTurns: number;
+  /** The mode to return to when a plan is approved. */
+  prePlanMode?: PermissionMode;
   lastActive: number;
   idleTimer?: ReturnType<typeof setTimeout>;
   closing: boolean;
@@ -141,6 +164,8 @@ export class SessionManager {
   private accounts: AccountManager;
   private bus: Publisher;
   private queryFn: QueryFn;
+  /** Set by the bot manager. */
+  botRuntime: BotRuntime | null = null;
 
   constructor(deps: SessionManagerDeps) {
     this.cfg = deps.cfg;
@@ -156,6 +181,9 @@ export class SessionManager {
         {
           emit: (id, event) => this.emit(id, event),
           setState: (id, state) => this.setState(id, state),
+          onDecision: (approval, decision) => {
+            if (approval.tool === "ExitPlanMode" && decision === "allow") void this.leavePlanMode(approval.conversationId);
+          },
         },
         deps.cfg.approvalTimeoutMs,
       );
@@ -186,14 +214,21 @@ export class SessionManager {
     account?: Account;
     effort?: EffortLevel | null;
     thinkingDisplay?: ThinkingDisplay;
+    permissionMode?: PermissionMode;
+    kind?: ConversationKind;
+    botId?: string;
+    title?: string;
   }): Conversation {
     const conv = this.store.createConversation({
       id: crypto.randomUUID(),
-      title: DEFAULT_TITLE,
+      title: input.title ?? DEFAULT_TITLE,
       account: input.account ?? this.cfg.defaultAccount,
       model: input.model ?? this.cfg.defaultModel,
       effort: input.effort ?? null,
       thinkingDisplay: input.thinkingDisplay,
+      permissionMode: input.permissionMode,
+      kind: input.kind,
+      botId: input.botId,
     });
     const snapshot = toProtocolConversation(conv);
     this.bus.conversation(snapshot);
@@ -374,6 +409,116 @@ export class SessionManager {
     this.publishConversation(conversationId);
   }
 
+  /** Changes how tool calls get approved. Records the mode Claude Code reports, which can differ. */
+  async setPermissionMode(conversationId: string, requested: PermissionMode): Promise<void> {
+    const conv = this.store.getConversation(conversationId);
+    if (!conv) throw new UserError("That conversation doesn't exist.");
+    const live = this.live.get(conversationId);
+    if (live && requested === "plan" && conv.permissionMode !== "plan") live.prePlanMode = conv.permissionMode;
+    if (!live) {
+      if (conv.permissionMode === requested) return;
+      // The next query starts in this mode. onInit reports it if Claude Code picks another.
+      this.store.updateConversation(conversationId, { permissionMode: requested }, false);
+      this.emit(conversationId, { kind: "permission_mode_changed", mode: requested });
+      return;
+    }
+    let actual: PermissionMode = requested;
+    try {
+      const res = await live.q.setPermissionMode(requested);
+      if (res?.mode && isUiMode(res.mode)) actual = res.mode;
+    } catch (err) {
+      logError("setPermissionMode failed", err);
+      this.emit(conversationId, {
+        kind: "notice",
+        level: "warning",
+        text: `${PERMISSION_MODE_LABEL[requested]} mode isn't available for this account, so the mode stays ${PERMISSION_MODE_LABEL[conv.permissionMode]}.`,
+      });
+      return;
+    }
+    this.applyReportedMode(conversationId, actual, requested);
+  }
+
+  /** Stores the mode Claude Code reports. When it differs from what was asked, says so in the thread. */
+  private applyReportedMode(conversationId: string, actual: PermissionMode, requested?: PermissionMode): void {
+    const conv = this.store.getConversation(conversationId);
+    if (!conv) return;
+    if (conv.permissionMode === actual && (requested === undefined || requested === actual)) return;
+    this.store.updateConversation(conversationId, { permissionMode: actual }, false);
+    this.emit(conversationId, {
+      kind: "permission_mode_changed",
+      mode: actual,
+      ...(requested !== undefined && requested !== actual && { requested }),
+    });
+  }
+
+  /** After an approved plan, returns to the mode used before planning. */
+  private async leavePlanMode(conversationId: string): Promise<void> {
+    const live = this.live.get(conversationId);
+    const conv = this.store.getConversation(conversationId);
+    if (!conv || conv.permissionMode !== "plan") return;
+    const target = live?.prePlanMode && live.prePlanMode !== "plan" ? live.prePlanMode : "default";
+    await this.setPermissionMode(conversationId, target);
+  }
+
+  /** Recounts the context window of a live query and stores the snapshot. */
+  async refreshContext(conversationId: string, detail: "summary" | "full" = "summary"): Promise<ContextUsage | null> {
+    const live = this.live.get(conversationId);
+    if (!live) {
+      if (detail === "full") throw new UserError("The session is closed. Send a message, then count again.");
+      return null;
+    }
+    try {
+      const r = await live.q.getContextUsage({ detail });
+      if (live.closing) return null;
+      const usage: ContextUsage = {
+        totalTokens: r.totalTokens,
+        maxTokens: r.rawMaxTokens || r.maxTokens,
+        percentage: r.percentage,
+        model: r.model,
+        categories: r.categories.map((c) => ({
+          ...(c.id && { id: c.id }),
+          name: c.name,
+          tokens: c.tokens,
+          kind: c.kind ?? (c.isDeferred ? "deferred" : "used"),
+        })),
+        memoryFiles: (r.memoryFiles ?? []).map((f) => ({ path: f.path, tokens: f.tokens })),
+        detail,
+        at: new Date().toISOString(),
+      };
+      if (!this.store.getConversation(conversationId)) return null;
+      this.store.updateConversation(conversationId, { context: usage }, false);
+      this.publishConversation(conversationId);
+      return usage;
+    } catch (err) {
+      logError("getContextUsage failed", err);
+      if (detail === "full") throw new UserError("Counting the context failed. Try again in a moment.");
+      return null;
+    }
+  }
+
+  /** Starts a new session for the conversation. The log stays; Claude forgets the earlier turns. */
+  resetSession(conversationId: string): void {
+    const conv = this.store.getConversation(conversationId);
+    if (!conv) throw new UserError("That conversation doesn't exist.");
+    const live = this.live.get(conversationId);
+    if (live && live.pendingTurns > 0) throw new UserError("Stop the running turn first.");
+    this.closeLive(conversationId);
+    this.broker.forgetConversation(conversationId);
+    this.store.updateConversation(conversationId, { sessionId: null, lastTotalCost: 0, context: null }, false);
+    this.emit(conversationId, { kind: "session_reset" });
+  }
+
+  /** True when a new query could start now without waiting for a busy one. */
+  hasRoom(): boolean {
+    if (this.live.size < this.cfg.maxLiveQueries) return true;
+    return [...this.live.values()].some((l) => l.pendingTurns === 0);
+  }
+
+  isBusy(conversationId: string): boolean {
+    const live = this.live.get(conversationId);
+    return !!live && live.pendingTurns > 0;
+  }
+
   switchAccount(conversationId: string, to: Account): void {
     const conv = this.store.getConversation(conversationId);
     if (!conv) throw new UserError("That conversation doesn't exist.");
@@ -404,6 +549,7 @@ export class SessionManager {
   // ---- Query management ----
 
   buildOptions(conv: ConversationInternals): Options {
+    const bot = conv.botId ? (this.botRuntime?.optionsFor(conv) ?? null) : null;
     return {
       env: buildEnv(conv.account, this.cfg),
       model: conv.model,
@@ -413,8 +559,10 @@ export class SessionManager {
       includePartialMessages: true,
       effort: conv.effort ?? undefined,
       thinking: { type: "adaptive", display: conv.thinkingDisplay },
-      permissionMode: "default",
-      allowedTools: ALLOWED_TOOLS,
+      permissionMode: conv.permissionMode,
+      // Lets the mode picker switch to bypass later. The deny rules still apply in that mode.
+      allowDangerouslySkipPermissions: true,
+      allowedTools: bot ? [...ALLOWED_TOOLS, ...bot.allowedTools] : ALLOWED_TOOLS,
       disallowedTools: buildDisallowedTools({
         dataDir: this.cfg.dataDir,
         repoDir: this.cfg.repoDir,
@@ -422,7 +570,12 @@ export class SessionManager {
       }),
       canUseTool: this.broker.canUseTool(conv.id),
       agents: AGENTS,
-      systemPrompt: { type: "preset", preset: "claude_code", append: SYSTEM_PROMPT_APPEND },
+      ...(bot && { mcpServers: bot.mcpServers }),
+      systemPrompt: {
+        type: "preset",
+        preset: "claude_code",
+        append: bot ? `${SYSTEM_PROMPT_APPEND}\n\n${bot.append}` : SYSTEM_PROMPT_APPEND,
+      },
     };
   }
 
@@ -534,7 +687,12 @@ export class SessionManager {
     this.touch(live);
     switch (m.type) {
       case "system":
-        if (m.subtype === "init") this.onInit(live, m.session_id);
+        if (m.subtype === "init") {
+          this.onInit(live, m.session_id);
+          if (isUiMode(m.permissionMode)) this.onReportedMode(live, m.permissionMode);
+        } else if (m.subtype === "status" && m.permissionMode && isUiMode(m.permissionMode)) {
+          this.onReportedMode(live, m.permissionMode);
+        }
         return;
       case "stream_event": {
         const ev = m.event;
@@ -569,6 +727,21 @@ export class SessionManager {
     if (live.infoLoaded) return;
     live.infoLoaded = true;
     void this.loadAccountInfo(live);
+  }
+
+  /** Claude Code reports its mode at each turn's start and when it changes, for example after a plan. */
+  private onReportedMode(live: Live, mode: PermissionMode): void {
+    const conv = this.store.getConversation(live.id);
+    if (!conv || conv.permissionMode === mode) return;
+    // The requested mode was refused at start, or Claude Code moved on its own (for example out of plan mode).
+    this.applyReportedMode(live.id, mode, conv.permissionMode);
+    if (conv.permissionMode !== "plan") {
+      this.emit(live.id, {
+        kind: "notice",
+        level: "warning",
+        text: `${PERMISSION_MODE_LABEL[conv.permissionMode]} mode isn't available here, so Claude Code is using ${PERMISSION_MODE_LABEL[mode]} mode.`,
+      });
+    }
   }
 
   private async loadAccountInfo(live: Live): Promise<void> {
@@ -711,6 +884,14 @@ export class SessionManager {
     const queued = "queued_turn_count" in m ? m.queued_turn_count : undefined;
     live.pendingTurns = typeof queued === "number" ? queued : Math.max(0, live.pendingTurns - 1);
     if (live.pendingTurns === 0) this.setState(live.id, "idle");
+    void this.refreshContext(live.id, "summary");
+    if (live.pendingTurns === 0 && conv.botId) {
+      try {
+        this.botRuntime?.onTurnEnd(this.store.requireConversation(live.id), m.subtype === "success" && !m.is_error);
+      } catch (err) {
+        logError("The bot turn hook failed", err);
+      }
+    }
   }
 
   // ---- Events and state ----
@@ -732,9 +913,15 @@ export class SessionManager {
     this.publishConversation(conversationId);
   }
 
-  private publishConversation(conversationId: string): Conversation {
+  publishConversation(conversationId: string): Conversation {
     const snapshot = toProtocolConversation(this.store.requireConversation(conversationId));
     this.bus.conversation(snapshot);
+    if (snapshot.botId) this.botRuntime?.onConversationChanged(snapshot);
     return snapshot;
   }
+}
+
+const UI_MODES = new Set<string>(["default", "acceptEdits", "auto", "plan", "bypassPermissions"]);
+function isUiMode(mode: unknown): mode is PermissionMode {
+  return typeof mode === "string" && UI_MODES.has(mode);
 }

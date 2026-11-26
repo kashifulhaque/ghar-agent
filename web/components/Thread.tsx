@@ -1,8 +1,10 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { Conversation } from "../../src/shared/protocol.ts";
 import { fmtCost, fmtDuration } from "../lib/format.ts";
+
+const fmtClockIso = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
 import { buildBlocks, effortLabel, type Block } from "../lib/timeline.ts";
-import { convData, deltas, models, pending, thinkDeltas } from "../lib/store.ts";
+import { activeId, convData, deltas, models, pending, selectConversation, thinkDeltas } from "../lib/store.ts";
 import { ApprovalRecord } from "./Approval.tsx";
 import { AttachmentList } from "./Attachments.tsx";
 import { EmptyState } from "./EmptyState.tsx";
@@ -250,8 +252,39 @@ function BlockView({ b, ctx, enter }: { b: Block; ctx: ToolCtx; enter: boolean }
     case "divider":
       return (
         <div class={`divider mono${e}`} role="separator" aria-label={b.text}>
-          <span>{b.text}</span>
+          <span>
+            {b.text}
+            {b.link && (
+              <>
+                {" · "}
+                <button type="button" class="divider-link" onClick={() => selectConversation(b.link!.conversationId, { keepBot: true })}>
+                  {b.link.label}
+                </button>
+              </>
+            )}
+          </span>
         </div>
       );
+    case "report": {
+      const r = b.ev.report;
+      const fromRun = r.conversationId !== activeId.value;
+      return (
+        <article class={`report ${r.level}${e}`} aria-label={`Report: ${r.title}`}>
+          <header class="report-head">
+            <span class="eyebrow">
+              {r.level === "action" ? "Needs you" : r.level === "warning" ? "Warning" : r.level === "success" ? "Done" : "Report"}
+              <span class="num"> · {fmtClockIso(b.at)}</span>
+            </span>
+            {fromRun && (
+              <button type="button" class="link report-run" onClick={() => selectConversation(r.conversationId, { keepBot: true })}>
+                Open run
+              </button>
+            )}
+          </header>
+          <h3 class="report-title">{r.title}</h3>
+          {r.body && <Markdown text={r.body} />}
+        </article>
+      );
+    }
   }
 }

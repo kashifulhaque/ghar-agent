@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { z } from "zod";
 import { AccountManager } from "./agent/accounts.ts";
+import { BotManager } from "./agent/bots.ts";
 import { buildDeniedTest, FileIndex } from "./files.ts";
 import { MAX_UPLOAD_BYTES } from "./uploads.ts";
 import { type QueryFn, SessionManager, UserError } from "./agent/session.ts";
@@ -44,6 +45,30 @@ async function readJson<T extends z.ZodType>(req: Request, schema: T): Promise<z
 const accountSchema = z.enum(["personal", "work"]);
 const effortSchema = z.enum(["low", "medium", "high", "xhigh", "max"]);
 const thinkingSchema = z.enum(["summarized", "omitted"]);
+const modeSchema = z.enum(["default", "acceptEdits", "auto", "plan", "bypassPermissions"]);
+const scheduleSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("interval"), minutes: z.number().int() }),
+  z.object({
+    kind: z.literal("daily"),
+    time: z.string().max(5),
+    days: z.array(z.number().int().min(0).max(6)).max(7).optional(),
+  }),
+  z.object({ kind: z.literal("once"), at: z.string().max(40) }),
+]);
+const botFields = {
+  name: z.string().trim().min(1).max(60),
+  instructions: z.string().max(20_000),
+  account: accountSchema.optional(),
+  model: z.string().min(1).max(100).optional(),
+  effort: effortSchema.nullable().optional(),
+  permissionMode: modeSchema.optional(),
+  shareMemory: z.boolean().optional(),
+};
+const routineFields = {
+  name: z.string().trim().min(1).max(80),
+  prompt: z.string().trim().min(1).max(8000),
+  schedule: scheduleSchema,
+};
 
 function contentDisposition(kind: string, name: string): string {
   const ascii = name.replace(/[^\x20-\x7e]|["\\]/g, "_");
@@ -54,6 +79,8 @@ export interface AppOptions {
   queryFn?: QueryFn;
   /** Overrides the UI entry for tests. Defaults to web/index.html when it exists. */
   ui?: unknown;
+  /** Set to false to keep routines from running, for example in tests. */
+  scheduler?: boolean;
 }
 
 export async function createApp(cfg: Config, options: AppOptions = {}) {
@@ -64,9 +91,11 @@ export async function createApp(cfg: Config, options: AppOptions = {}) {
   const sessions = new SessionManager({ cfg, store, accounts, bus, queryFn: options.queryFn });
   const auth = new Auth(cfg, store);
   const push = new PushService(cfg, store);
-  const hub = new Hub({ cfg, auth, store, sessions, accounts, push });
+  const bots = new BotManager({ cfg, store, sessions, accounts, bus });
+  const hub = new Hub({ cfg, auth, store, sessions, accounts, push, bots });
   bus.attach(hub);
   sessions.recover();
+  if (options.scheduler !== false) bots.start();
 
   const files = new FileIndex({
     roots: [cfg.workspaceDir, cfg.homeDir],
@@ -224,6 +253,7 @@ export async function createApp(cfg: Config, options: AppOptions = {}) {
             account: accountSchema.optional(),
             effort: effortSchema.nullable().optional(),
             thinkingDisplay: thinkingSchema.optional(),
+            permissionMode: modeSchema.optional(),
           }),
         );
         return json(sessions.createConversation(body));
@@ -250,6 +280,43 @@ export async function createApp(cfg: Config, options: AppOptions = {}) {
         const after = Math.max(0, Number.parseInt(q.get("after") ?? "0", 10) || 0);
         const limit = Math.min(1000, Math.max(1, Number.parseInt(q.get("limit") ?? "500", 10) || 500));
         return json(store.listEvents(id, after, limit));
+      }),
+    },
+    "/api/bots": {
+      GET: api(() => json(bots.list())),
+      POST: api(async (req) => json(bots.create(await readJson(req, z.object(botFields))))),
+    },
+    "/api/bots/:id": {
+      PATCH: api(async (req) => {
+        const body = await readJson(req, z.object({ ...botFields, paused: z.boolean() }).partial());
+        return json(await bots.update(param(req, "id"), body));
+      }),
+      DELETE: api((req) => {
+        bots.remove(param(req, "id"));
+        return json({ ok: true });
+      }),
+    },
+    "/api/bots/:id/reset": { POST: api((req) => json(bots.resetThread(param(req, "id")))) },
+    "/api/bots/:id/runs": { GET: api((req) => json(bots.runs(param(req, "id")))) },
+    "/api/bots/:id/memory": { GET: api((req) => json(bots.memory(param(req, "id")))) },
+    "/api/bots/:id/routines": {
+      POST: api(async (req) => json(bots.addRoutine(param(req, "id"), await readJson(req, z.object(routineFields))))),
+    },
+    "/api/routines/:id": {
+      PATCH: api(async (req) => {
+        const body = await readJson(req, z.object({ ...routineFields, enabled: z.boolean() }).partial());
+        return json(bots.updateRoutine(param(req, "id"), body));
+      }),
+      DELETE: api((req) => {
+        bots.deleteRoutine(param(req, "id"));
+        return json({ ok: true });
+      }),
+    },
+    "/api/routines/:id/run": {
+      POST: api((req) => {
+        const conversationId = bots.runRoutine(param(req, "id"), "user");
+        if (!conversationId) throw new HttpError(409, "The routine couldn't start. Try again.");
+        return json({ conversationId });
       }),
     },
     "/api/approvals": { GET: api(() => json(sessions.broker.pendingApprovals())) },
@@ -352,7 +419,9 @@ export async function createApp(cfg: Config, options: AppOptions = {}) {
     hub,
     auth,
     accounts,
+    bots,
     async stop() {
+      bots.stop();
       sessions.shutdown();
       await server.stop(true);
       db.close();

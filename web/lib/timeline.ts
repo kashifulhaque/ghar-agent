@@ -28,7 +28,16 @@ export type Block =
     }
   | { kind: "result"; seq: number; at: string; ev: Of<"turn_result">; model: string; effort: string | null }
   | { kind: "notice"; seq: number; ev: Of<"notice"> }
-  | { kind: "divider"; seq: number; text: string };
+  | { kind: "report"; seq: number; at: string; ev: Of<"bot_report"> }
+  | { kind: "divider"; seq: number; text: string; link?: { label: string; conversationId: string } };
+
+const MODE_LABEL: Record<string, string> = {
+  default: "Manual",
+  acceptEdits: "Accept edits",
+  auto: "Auto",
+  plan: "Plan",
+  bypassPermissions: "Bypass",
+};
 
 const EFFORT_LABEL: Record<string, string> = { low: "Low", medium: "Medium", high: "High", xhigh: "X-high", max: "Max" };
 export const effortLabel = (e: string | null | undefined) => (e ? (EFFORT_LABEL[e] ?? e) : "Default");
@@ -107,6 +116,27 @@ export function buildBlocks(events: StoredEvent[], labels: Record<string, string
       case "model_changed":
         curModel = ev.model;
         out.push({ kind: "divider", seq, text: `Model changed to ${labels[ev.model] ?? ev.model}` });
+        break;
+      case "permission_mode_changed":
+        out.push({
+          kind: "divider",
+          seq,
+          text: `Permissions: ${MODE_LABEL[ev.mode] ?? ev.mode}${ev.requested && ev.requested !== ev.mode ? ` (${MODE_LABEL[ev.requested] ?? ev.requested} isn’t available)` : ""}`,
+        });
+        break;
+      case "session_reset":
+        out.push({ kind: "divider", seq, text: "Fresh session. Claude doesn’t see the messages above" });
+        break;
+      case "routine_started":
+        out.push({
+          kind: "divider",
+          seq,
+          text: `Routine “${ev.name}” started`,
+          ...(ev.runConversationId && { link: { label: "Open run", conversationId: ev.runConversationId } }),
+        });
+        break;
+      case "bot_report":
+        out.push({ kind: "report", seq, at, ev });
         break;
       case "account_switched":
         out.push({

@@ -1,4 +1,4 @@
-import type { AccountState, Conversation, ServerMessage, StoredEvent } from "./shared/protocol.ts";
+import type { AccountState, BotSummary, Conversation, ServerMessage, StoredEvent } from "./shared/protocol.ts";
 
 /** What the agent runtime needs to tell connected browsers. The WebSocket hub implements it. */
 export interface Publisher {
@@ -6,6 +6,7 @@ export interface Publisher {
   delta(conversationId: string, text: string, channel?: "text" | "thinking"): void;
   conversation(conversation: Conversation): void;
   accounts(accounts: AccountState[]): void;
+  bots(bots: BotSummary[]): void;
   error(message: string, conversationId?: string): void;
 }
 
@@ -28,6 +29,9 @@ export class Bus implements Publisher {
   accounts(accounts: AccountState[]): void {
     for (const l of this.listeners) l.accounts(accounts);
   }
+  bots(bots: BotSummary[]): void {
+    for (const l of this.listeners) l.bots(bots);
+  }
   error(message: string, conversationId?: string): void {
     for (const l of this.listeners) l.error(message, conversationId);
   }
@@ -35,8 +39,8 @@ export class Bus implements Publisher {
 
 /** Strips internal fields so a conversation matches the protocol type. */
 export function toProtocolConversation<T extends Conversation>(c: T): Conversation {
-  const { id, title, account, model, effort, thinkingDisplay, state, live, pinned, archived, lastSeq, costUsd, createdAt, updatedAt } = c;
-  return { id, title, account, model, effort, thinkingDisplay, state, live, pinned, archived, lastSeq, costUsd, createdAt, updatedAt };
+  const { id, title, account, model, effort, thinkingDisplay, permissionMode, kind, botId, context, state, live, pinned, archived, lastSeq, costUsd, createdAt, updatedAt } = c;
+  return { id, title, account, model, effort, thinkingDisplay, permissionMode, kind, botId, context, state, live, pinned, archived, lastSeq, costUsd, createdAt, updatedAt };
 }
 
 export type { ServerMessage };

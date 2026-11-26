@@ -1,5 +1,7 @@
 import { addFiles, dragging } from "../lib/composer.ts";
-import { activeConv, lightbox, settingsOpen, sidebarOpen, toast } from "../lib/store.ts";
+import { activeBot, activeBotId, activeConv, contextOpen, lightbox, settingsOpen, sidebarOpen, toast } from "../lib/store.ts";
+import { BotFormSheet, BotPage, botForm } from "./Bots.tsx";
+import { ContextSheet } from "./ContextSheet.tsx";
 import { ApprovalPanel } from "./Approval.tsx";
 import { Header } from "./Header.tsx";
 import { Composer } from "./Composer.tsx";
@@ -16,6 +18,7 @@ import { useMedia } from "./hooks.ts";
 export function Shell() {
   const wide = useMedia("(min-width: 900px)");
   const conv = activeConv.value;
+  const pageBot = !conv && activeBotId.value ? activeBot.value : null;
   const t = toast.value;
 
   return (
@@ -50,6 +53,8 @@ export function Shell() {
             <Thread conv={conv} key={conv.id} />
             <ApprovalPanel />
           </>
+        ) : pageBot ? (
+          <BotPage bot={pageBot} key={pageBot.id} />
         ) : (
           <div class="thread-wrap">
             <div class="thread">
@@ -59,7 +64,7 @@ export function Shell() {
             </div>
           </div>
         )}
-        <Composer conv={conv} />
+        {!pageBot && <Composer conv={conv} />}
         {dragging.value && (
           <div class="dropzone" aria-hidden="true">
             <Icon name="paperclip" size={22} />
@@ -68,11 +73,13 @@ export function Shell() {
         )}
       </div>
       {!wide && sidebarOpen.value && (
-        <Sheet title="Conversations" side="left" onClose={() => (sidebarOpen.value = false)}>
+        <Sheet title="Claude bot" side="left" onClose={() => (sidebarOpen.value = false)}>
           <ConversationList />
         </Sheet>
       )}
       {settingsOpen.value && <Settings />}
+      {contextOpen.value && conv && <ContextSheet conv={conv} />}
+      {botForm.value !== null && <BotFormSheet key={botForm.value} />}
       {lightbox.value && <Lightbox />}
       {t && (
         <div class={`toast ${t.kind}`} role={t.kind === "error" ? "alert" : "status"}>

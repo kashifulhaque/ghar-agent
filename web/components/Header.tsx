@@ -1,11 +1,15 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import type { Account, AccountState, Conversation, EffortLevel, ModelOption } from "../../src/shared/protocol.ts";
+import type { Account, AccountState, Conversation, EffortLevel, ModelOption, PermissionMode } from "../../src/shared/protocol.ts";
 import { fmtClock, pct } from "../lib/format.ts";
 import {
   accounts,
   activeAccount,
+  activeBot,
   connState,
+  contextOpen,
+  openBot,
+  setPermissionMode,
   loadModels,
   models,
   newConversation,
@@ -244,6 +248,87 @@ function ModelRow({ o, on, onPick }: { o: ModelOption; on: boolean; onPick: () =
   );
 }
 
+export const MODES: { value: PermissionMode; label: string; hint: string }[] = [
+  { value: "default", label: "Manual", hint: "Asks before each risky command or edit." },
+  { value: "acceptEdits", label: "Accept edits", hint: "File edits run without asking. Commands still ask." },
+  { value: "auto", label: "Auto", hint: "A classifier allows safe calls and asks only when it’s unsure." },
+  { value: "plan", label: "Plan", hint: "Reads and plans only. You approve the plan before any change." },
+  { value: "bypassPermissions", label: "Bypass", hint: "Never asks. Only the deny rules (sudo, secrets, the bot’s own code) stop a call." },
+];
+
+export const modeLabel = (m: PermissionMode) => MODES.find((x) => x.value === m)?.label ?? m;
+
+function ModePicker({ conv }: { conv: Conversation }) {
+  const tone = conv.permissionMode === "bypassPermissions" ? "bad" : conv.permissionMode === "plan" ? "plan" : conv.permissionMode === "default" ? "" : "warm";
+  return (
+    <Pop
+      label={`Permission mode: ${modeLabel(conv.permissionMode)}. Change how tool calls get approved`}
+      title="Permissions"
+      trigger={
+        <span class={`chip-t mode ${tone}`}>
+          <Icon name="shield" size={14} />
+          {modeLabel(conv.permissionMode)}
+          <Icon name="down" size={14} />
+        </span>
+      }
+    >
+      {(close) => (
+        <div class="menu">
+          {MODES.map((m) => {
+            const on = conv.permissionMode === m.value;
+            return (
+              <button
+                key={m.value}
+                type="button"
+                class={`menu-row two ${on ? "on" : ""}`}
+                role="menuitemradio"
+                aria-checked={on}
+                onClick={() => {
+                  if (!on) setPermissionMode(m.value);
+                  close();
+                }}
+              >
+                <span class="menu-main">
+                  <span class={m.value === "bypassPermissions" ? "mode-danger" : ""}>{m.label}</span>
+                  <span class="menu-hint">{m.hint}</span>
+                </span>
+                {on && <Icon name="check" size={16} />}
+              </button>
+            );
+          })}
+          <p class="menu-note">Applies from the next tool call. If an account doesn’t offer a mode, the thread says so.</p>
+        </div>
+      )}
+    </Pop>
+  );
+}
+
+export function fmtTokens(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(n >= 10_000_000 ? 0 : 1)}M`;
+  if (n >= 1000) return `${(n / 1000).toFixed(n >= 100_000 ? 0 : 1)}k`;
+  return String(n);
+}
+
+function ContextChip({ conv }: { conv: Conversation }) {
+  const c = conv.context;
+  const p = c ? Math.max(0, Math.round(c.percentage)) : 0;
+  const tone = p >= 85 ? "rejected" : p >= 65 ? "allowed_warning" : "allowed";
+  return (
+    <button
+      type="button"
+      class={`chip ctx-chip meter ${tone}`}
+      onClick={() => (contextOpen.value = true)}
+      aria-label={c ? `Context ${p}% used, ${fmtTokens(c.totalTokens)} of ${fmtTokens(c.maxTokens)} tokens. Show breakdown` : "Context usage. Show breakdown"}
+    >
+      <span class="mono meter-l">CTX</span>
+      <span class="meter-bar" aria-hidden="true">
+        <i style={{ width: `${c ? Math.max(2, Math.min(100, p)) : 0}%` }} />
+      </span>
+      <span class="mono num meter-v">{c ? `${p}%` : "–"}</span>
+    </button>
+  );
+}
+
 export function acctTone(a: Account): string {
   return a === "personal" ? "plum" : "sage";
 }
@@ -339,14 +424,22 @@ function Meter({ label, w }: { label: string; w?: { utilization: number; status:
 export function Header({ conv }: { conv: Conversation | null }) {
   const acct = activeAccount.value;
   const cs = connState.value;
+  const bot = conv && conv.kind !== "chat" ? activeBot.value : null;
+  const pageBot = !conv ? activeBot.value : null;
   return (
     <header class="head">
       <div class="head-row">
-        <button type="button" class="iconbtn narrow-only" aria-label="Conversations" onClick={() => (sidebarOpen.value = true)}>
+        <button type="button" class="iconbtn narrow-only" aria-label="Conversations and bots" onClick={() => (sidebarOpen.value = true)}>
           <Icon name="menu" size={22} />
         </button>
+        {bot && (
+          <button type="button" class="head-back" onClick={() => openBot(bot.id)} aria-label={`Back to ${bot.name}`}>
+            <Icon name="left" size={16} />
+            <span class="mono">{bot.name}</span>
+          </button>
+        )}
         <h1 class="head-title" title={conv?.title}>
-          {conv ? conv.title || "Untitled" : "Claude bot"}
+          {conv ? (conv.kind === "bot" ? "Thread" : conv.title || "Untitled") : pageBot ? "Bots" : "Claude bot"}
         </h1>
         <button type="button" class="iconbtn narrow-only" aria-label="New conversation" onClick={() => void newConversation()}>
           <Icon name="plus" size={22} />
@@ -360,6 +453,8 @@ export function Header({ conv }: { conv: Conversation | null }) {
           <>
             <AccountPicker conv={conv} />
             <ModelPicker conv={conv} />
+            <ModePicker conv={conv} />
+            <ContextChip conv={conv} />
             {acct && (
               <span class="meters">
                 <Meter label="5H" w={acct.windows.five_hour} />

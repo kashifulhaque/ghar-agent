@@ -7,7 +7,7 @@ import type { Publisher } from "../bus.ts";
 import { type Config, loadConfig } from "../config.ts";
 import { openDb } from "../db/index.ts";
 import { Store } from "../db/store.ts";
-import type { AccountState, Conversation, StoredEvent, UiEvent } from "../shared/protocol.ts";
+import type { AccountState, BotSummary, Conversation, StoredEvent, UiEvent } from "../shared/protocol.ts";
 import { AccountManager, transcriptPath } from "./accounts.ts";
 import { type QueryFn, SessionManager, UserError, stringifyToolResult, truncate } from "./session.ts";
 
@@ -20,6 +20,7 @@ class Recorder implements Publisher {
   deltaChannels: (string | undefined)[] = [];
   conversations: Conversation[] = [];
   accountLists: AccountState[][] = [];
+  botLists: BotSummary[][] = [];
   errors: string[] = [];
   event(_id: string, s: StoredEvent) {
     this.events.push(s);
@@ -33,6 +34,9 @@ class Recorder implements Publisher {
   }
   accounts(a: AccountState[]) {
     this.accountLists.push(a);
+  }
+  bots(b: BotSummary[]) {
+    this.botLists.push(b);
   }
   error(m: string) {
     this.errors.push(m);
@@ -95,12 +99,15 @@ interface FakeCalls {
   thinking: unknown[];
   options: Options[];
   setModel: string[];
+  modes: string[];
+  contextCalls: string[];
   interrupted: number;
   closed: number;
 }
 
 function makeFake(script: Script) {
-  const calls: FakeCalls = { flagSettings: [], thinking: [], options: [], setModel: [], interrupted: 0, closed: 0 };
+  const flags = { autoUnavailable: false, refuseBypass: false };
+  const calls: FakeCalls = { flagSettings: [], thinking: [], options: [], setModel: [], modes: [], contextCalls: [], interrupted: 0, closed: 0 };
   const queryFn: QueryFn = ({ prompt, options }) => {
     calls.options.push(options ?? {});
     let turn = 0;
@@ -133,6 +140,29 @@ function makeFake(script: Script) {
       calls.closed += 1;
       void q.return?.(undefined);
     };
+    (q as Record<string, unknown>).setPermissionMode = async (mode: string) => {
+      calls.modes.push(mode);
+      if (mode === "bypassPermissions" && flags.refuseBypass) throw new Error("disabled by policy");
+      return { mode: mode === "auto" && flags.autoUnavailable ? "default" : mode };
+    };
+    (q as Record<string, unknown>).getContextUsage = async (opts?: { detail?: string }) => {
+      calls.contextCalls.push(opts?.detail ?? "full");
+      return {
+        categories: [
+          { id: "system_prompt", name: "System prompt", tokens: 3000, color: "x", kind: "used" },
+          { id: "messages", name: "Messages", tokens: 12000, color: "x", kind: "used" },
+          { id: "free_space", name: "Free space", tokens: 185000, color: "x", kind: "free" },
+        ],
+        totalTokens: 15000,
+        maxTokens: 200000,
+        rawMaxTokens: 200000,
+        percentage: 8,
+        gridRows: [],
+        model: "claude-sonnet-5-5",
+        memoryFiles: [{ path: "/w/.claude/CLAUDE.md", type: "Project", tokens: 400 }],
+        mcpTools: [],
+      };
+    };
     q.applyFlagSettings = async (settings: unknown) => {
       calls.flagSettings.push(settings);
     };
@@ -156,7 +186,7 @@ function makeFake(script: Script) {
     q.accountInfo = async () => ({ subscriptionType: "Claude Pro" });
     return q;
   };
-  return { queryFn, calls };
+  return { queryFn, calls, flags };
 }
 
 const until = async (cond: () => boolean, ms = 1000) => {
@@ -661,5 +691,114 @@ describe("tool result text", () => {
     const t = truncate("x".repeat(20_001));
     expect(t.truncated).toBe(true);
     expect(t.text.length).toBe(20_000);
+  });
+});
+
+const initMode = (mode: string): SDKMessage =>
+  ({ ...base, type: "system", subtype: "init", permissionMode: mode }) as unknown as SDKMessage;
+
+describe("permission modes", () => {
+  test("a new query starts in the conversation's mode, with bypass allowed", async () => {
+    const t = setup(() => [init(), result(0)]);
+    const conv = t.sessions.createConversation({ permissionMode: "auto" });
+    t.sessions.send(conv.id, "hi");
+    await until(() => t.bus.kinds().includes("turn_result"));
+    expect(t.calls.options[0]).toMatchObject({ permissionMode: "auto", allowDangerouslySkipPermissions: true });
+    t.sessions.shutdown();
+  });
+
+  test("changing the mode of a closed conversation stores it for the next query", async () => {
+    const t = setup(() => [init(), result(0)]);
+    const conv = t.sessions.createConversation({});
+    await t.sessions.setPermissionMode(conv.id, "acceptEdits");
+    expect(t.store.getConversation(conv.id)!.permissionMode).toBe("acceptEdits");
+    expect(t.bus.events.at(-1)!.event).toEqual({ kind: "permission_mode_changed", mode: "acceptEdits" });
+    expect(t.calls.modes).toEqual([]);
+  });
+
+  test("a live query records the mode Claude Code reports", async () => {
+    const t = setup(() => [init(), result(0)]);
+    t.flags.autoUnavailable = true;
+    const conv = t.sessions.createConversation({});
+    t.sessions.send(conv.id, "hi");
+    await until(() => t.bus.kinds().includes("turn_result"));
+    await t.sessions.setPermissionMode(conv.id, "auto");
+    expect(t.calls.modes).toEqual(["auto"]);
+    expect(t.store.getConversation(conv.id)!.permissionMode).toBe("default");
+    expect(t.bus.events.at(-1)!.event).toEqual({ kind: "permission_mode_changed", mode: "default", requested: "auto" });
+    t.sessions.shutdown();
+  });
+
+  test("a refused mode leaves the mode unchanged and says so", async () => {
+    const t = setup(() => [init(), result(0)]);
+    t.flags.refuseBypass = true;
+    const conv = t.sessions.createConversation({});
+    t.sessions.send(conv.id, "hi");
+    await until(() => t.bus.kinds().includes("turn_result"));
+    await t.sessions.setPermissionMode(conv.id, "bypassPermissions");
+    expect(t.store.getConversation(conv.id)!.permissionMode).toBe("default");
+    expect(t.bus.events.at(-1)!.event).toMatchObject({ kind: "notice", level: "warning" });
+    t.sessions.shutdown();
+  });
+
+  test("a different mode in the init message replaces the stored one", async () => {
+    const t = setup(() => [initMode("default"), result(0)]);
+    const conv = t.sessions.createConversation({ permissionMode: "auto" });
+    t.sessions.send(conv.id, "hi");
+    await until(() => t.bus.kinds().includes("turn_result"));
+    expect(t.store.getConversation(conv.id)!.permissionMode).toBe("default");
+    expect(t.bus.kinds()).toContain("permission_mode_changed");
+    t.sessions.shutdown();
+  });
+
+  test("approving a plan returns to the mode used before planning", async () => {
+    const t = setup(() => [init(), result(0)]);
+    const conv = t.sessions.createConversation({ permissionMode: "acceptEdits" });
+    t.sessions.send(conv.id, "hi");
+    await until(() => t.bus.kinds().includes("turn_result"));
+    await t.sessions.setPermissionMode(conv.id, "plan");
+    const decision = t.sessions.broker.request(conv.id, "ExitPlanMode", { plan: "1. Do it" });
+    const approval = t.sessions.broker.pendingApprovals()[0]!;
+    expect(approval.title).toBe("Approve the plan and start working");
+    t.sessions.broker.decide(approval.id, "allow");
+    expect((await decision).behavior).toBe("allow");
+    await until(() => t.store.getConversation(conv.id)!.permissionMode === "acceptEdits");
+    expect(t.calls.modes).toEqual(["plan", "acceptEdits"]);
+    t.sessions.shutdown();
+  });
+});
+
+describe("context usage", () => {
+  test("each turn stores a summary snapshot", async () => {
+    const t = setup(() => [init(), result(0)]);
+    const conv = t.sessions.createConversation({});
+    t.sessions.send(conv.id, "hi");
+    await until(() => t.store.getConversation(conv.id)!.context !== null);
+    const ctx = t.store.getConversation(conv.id)!.context!;
+    expect(ctx).toMatchObject({ totalTokens: 15000, maxTokens: 200000, percentage: 8, detail: "summary" });
+    expect(ctx.categories.map((c) => c.kind)).toEqual(["used", "used", "free"]);
+    expect(ctx.memoryFiles).toEqual([{ path: "/w/.claude/CLAUDE.md", tokens: 400 }]);
+    expect(t.calls.contextCalls).toEqual(["summary"]);
+    expect(t.bus.conversations.at(-1)!.context?.totalTokens).toBe(15000);
+    t.sessions.shutdown();
+  });
+
+  test("a full count needs a live session", async () => {
+    const t = setup(() => [init(), result(0)]);
+    const conv = t.sessions.createConversation({});
+    await expect(t.sessions.refreshContext(conv.id, "full")).rejects.toBeInstanceOf(UserError);
+  });
+
+  test("resetting a session clears its ID and context", async () => {
+    const t = setup(() => [init(), result(0)]);
+    const conv = t.sessions.createConversation({});
+    t.sessions.send(conv.id, "hi");
+    await until(() => t.store.getConversation(conv.id)!.context !== null);
+    t.sessions.resetSession(conv.id);
+    const after = t.store.getConversation(conv.id)!;
+    expect(after.sessionId).toBeNull();
+    expect(after.context).toBeNull();
+    expect(after.live).toBe(false);
+    expect(t.bus.kinds().at(-1)).toBe("session_reset");
   });
 });

@@ -5,6 +5,7 @@ import { Icon, toolIconName } from "./Icon.tsx";
 import { Collapse } from "./Collapse.tsx";
 import { ToolInput } from "./ToolInput.tsx";
 import { StatusGlyph } from "./ToolCard.tsx";
+import { Markdown } from "./Markdown.tsx";
 
 type Resolved = Extract<UiEvent, { kind: "approval_resolved" }>;
 
@@ -54,17 +55,37 @@ export function ApprovalPanel() {
   if (!a) return null;
   const busy = !!deciding.value[a.id];
   const isDeny = denying === a.id;
+  const plan = a.tool === "ExitPlanMode" ? String(a.input.plan ?? "") : null;
+  const routine = a.tool === "mcp__bot__schedule_routine";
 
   return (
     <section class="appr-panel" aria-labelledby="appr-title">
       <div class="appr-top">
         <p class="eyebrow" id="appr-title">
-          <Icon name={toolIconName(a.tool)} size={15} /> {a.tool} needs approval
+          <Icon name={plan !== null ? "list" : routine ? "clock" : toolIconName(a.tool)} size={15} />{" "}
+          {plan !== null ? "Plan ready for review" : routine ? "The bot wants a new routine" : `${a.tool} needs approval`}
           {list.length > 1 && <span class="num"> · 1 of {list.length}</span>}
         </p>
       </div>
-      <div class="appr-scroll" id="appr-input" tabIndex={0} aria-label="Exact tool input">
-        <ToolInput name={a.tool} input={a.input} />
+      <div class="appr-scroll" id="appr-input" tabIndex={0} aria-label={plan !== null ? "The plan" : "Exact tool input"}>
+        {plan !== null ? (
+          <div class="appr-plan">
+            <Markdown text={plan || "(The plan is empty.)"} />
+          </div>
+        ) : routine ? (
+          <dl class="appr-routine">
+            <dt class="eyebrow">Name</dt>
+            <dd>{String(a.input.name ?? "")}</dd>
+            <dt class="eyebrow">When</dt>
+            <dd class="mono">{String(a.input.when ?? "")}</dd>
+            <dt class="eyebrow">Each run does</dt>
+            <dd>
+              <Markdown text={String(a.input.prompt ?? "")} />
+            </dd>
+          </dl>
+        ) : (
+          <ToolInput name={a.tool} input={a.input} />
+        )}
         <details class="appr-json">
           <summary>Full input as JSON</summary>
           <pre class="raw">
@@ -83,7 +104,7 @@ export function ApprovalPanel() {
           }}
         >
           <label class="eyebrow" for="deny-note">
-            Reason for Claude, optional
+            {plan !== null ? "What to change in the plan, optional" : "Reason for Claude, optional"}
           </label>
           <input
             id="deny-note"
@@ -96,14 +117,23 @@ export function ApprovalPanel() {
             enterkeyhint="send"
           />
           <div class="appr-btns">
-            <button type="submit" class="btn danger" disabled={busy}>
-              Deny
+            <button type="submit" class={plan !== null ? "btn primary" : "btn danger"} disabled={busy}>
+              {plan !== null ? "Send back" : "Deny"}
             </button>
             <button type="button" class="btn" onClick={() => setDenying(null)}>
               Back
             </button>
           </div>
         </form>
+      ) : plan !== null || routine ? (
+        <div class="appr-btns">
+          <button type="button" class="btn primary" disabled={busy} onClick={() => decide(a.id, "allow", "once")}>
+            {plan !== null ? "Approve plan" : "Create routine"}
+          </button>
+          <button type="button" class="btn" disabled={busy} onClick={() => setDenying(a.id)}>
+            {plan !== null ? "Keep planning" : "Decline"}
+          </button>
+        </div>
       ) : (
         <div class="appr-btns">
           <button type="button" class="btn primary" disabled={busy} onClick={() => decide(a.id, "allow", "once")}>

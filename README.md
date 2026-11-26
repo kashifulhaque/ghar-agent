@@ -81,11 +81,44 @@ the VPN off, the app must not load.
   mic for dictation where the browser supports it.
 - **Accounts:** **Personal** (Claude Pro) or **Work** (Claude Team). When the
   personal quota runs out, a banner offers **Continue on work account**.
-- **Approvals:** read-only work (reading files, searching, web search, and
-  commands Claude Code classifies as read-only, such as `uname`) runs without
-  asking. Anything else, including fetching a web page, shows the exact
-  command, URL, or diff and waits for **Allow once**, **Allow for this
-  conversation**, or **Deny**. Unanswered approvals expire after 30 minutes.
+- **Permissions:** the shield menu in the header sets how tool calls get
+  approved, per conversation. New chats start in the mode you used last.
+  - **Manual:** read-only work (reading files, searching, web search, and
+    commands Claude Code classifies as read-only, such as `uname`) runs
+    without asking. Anything else, including fetching a web page, shows the
+    exact command, URL, or diff and waits for **Allow once**, **Allow for this
+    conversation**, or **Deny**. Unanswered approvals expire after 30 minutes.
+  - **Accept edits:** file edits run without asking; commands still ask.
+  - **Auto:** a classifier allows safe calls and asks only when it's unsure.
+  - **Plan:** Claude reads and plans, then shows the plan for **Approve
+    plan** or **Keep planning**. Approving returns to the earlier mode.
+  - **Bypass:** nothing asks. Only the deny rules stop a call.
+
+  If an account doesn't offer a mode (the work account's managed policy can
+  turn off auto or bypass), the thread says so and shows the mode in effect.
+- **Context:** the **CTX** meter in the header shows how full the context
+  window is. Click it for the breakdown by category (system prompt, tools,
+  memory files, messages, and free space), a precise recount, and **Compact
+  now**. The snapshot updates after every turn.
+- **Bots:** the **Bots** tab holds persistent agents. Each bot has a name,
+  standing instructions, an account, a model, a permission mode (**Auto** by
+  default), and a folder under `~/claude-bot/workspace/bots/` with a
+  `MEMORY.md` that it maintains and that loads into each of its sessions.
+  - **Thread:** **Talk to** opens the bot's main conversation. **Fresh
+    session** starts a new session there; memory and routines stay.
+  - **Routines:** a prompt on a schedule (at a time on chosen days, every few
+    hours, or once). Each run is its own short conversation under **Runs**,
+    so runs don't fill the thread. **Run** starts one now. A bot can propose
+    its own routines; each one asks you first, in every mode.
+  - **Reports:** a bot calls its `notify` tool when you should hear
+    something. The report appears in its thread, on its page, and as a push
+    notification. A run that ends without a report stays quiet, unless it
+    fails.
+  - **Share memory:** off by default. When on, the bot also reads and writes
+    `bots/shared/MEMORY.md` and sees recent reports of other bots that share.
+  - Routines skip a run when the account's quota is used up or the previous
+    run is still going. Due routines wait while all four live slots are busy.
+    Times use the server's time zone (`BOT_TIME_ZONE`, else `TZ`).
 - **Never allowed:** reading secrets (`~/.ssh`, cloud and GitHub credentials,
   Claude logins, the bot's own data), editing shell start-up files or
   `~/.config/systemd`, editing the bot's own code, `sudo`, and `rpm-ostree`.
@@ -166,11 +199,13 @@ bun web/dev/mock-server.ts
 ```
 
 Open `http://localhost:8788`. Type `/quota`, `/warn`, `/reset`, or `/error` to
-trigger those states.
+trigger those states. The mock also seeds one bot with a routine, a run, and a
+report.
 
 ## Project layout
 
-- `src/`: server. `agent/` runs the SDK, `auth/` handles passkeys, `ws/` is
+- `src/`: server. `agent/` runs the SDK (`bots.ts` and `schedule.ts` hold
+  bots and routines), `auth/` handles passkeys, `ws/` is
   the WebSocket hub, `db/` is SQLite, and `shared/protocol.ts` is the contract
   with the UI.
 - `web/`: Preact UI, PWA files in `web/public/`, and the mock server in

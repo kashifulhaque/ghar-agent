@@ -3,11 +3,16 @@ import type {
   Account,
   AccountState,
   Approval,
+  BotInput,
+  BotSummary,
   ClientMessage,
   Conversation,
   EffortLevel,
   ThinkingDisplay,
   ModelOption,
+  PermissionMode,
+  Routine,
+  RoutineInput,
   ServerMessage,
   SessionInfo,
   StoredEvent,
@@ -39,8 +44,36 @@ export const toast = signal<{ text: string; kind: "info" | "error"; n: number } 
 export const sidebarOpen = signal(false);
 export const settingsOpen = signal(false);
 export const drafts = new Map<string, string>();
+export const nav = signal<"chats" | "bots">("chats");
+export const bots = signal<BotSummary[]>([]);
+/** The bot whose page is open. A bot's thread or run can be open in activeId at the same time. */
+export const activeBotId = signal<string | null>(null);
+export const contextOpen = signal(false);
+/** Run conversation IDs per bot, newest first. The conversations themselves live in `conversations`. */
+export const botRuns = signal<Record<string, string[]>>({});
+
+const MODE_KEY = "cb.chatMode";
+function lastChatMode(): PermissionMode {
+  try {
+    const m = localStorage.getItem(MODE_KEY);
+    return m === "acceptEdits" || m === "auto" || m === "plan" || m === "bypassPermissions" ? m : "default";
+  } catch {
+    return "default";
+  }
+}
+function rememberChatMode(m: PermissionMode) {
+  try {
+    localStorage.setItem(MODE_KEY, m);
+  } catch {
+    /* private mode */
+  }
+}
 
 export const activeConv = computed(() => conversations.value.find((c) => c.id === activeId.value) ?? null);
+export const activeBot = computed(() => {
+  const id = activeBotId.value ?? activeConv.value?.botId ?? null;
+  return id ? (bots.value.find((b) => b.id === id) ?? null) : null;
+});
 export const activeData = computed(() => (activeId.value ? convData.value[activeId.value] : undefined));
 export const activeAccount = computed(() => {
   const c = activeConv.value;
@@ -195,11 +228,21 @@ function handleMessage(m: ServerMessage) {
       }
       setData(m.conversationId, { replaying: false });
       break;
-    case "conversation":
-      upsertConversation(m.conversation);
+    case "conversation": {
+      const c = m.conversation;
+      upsertConversation(c);
+      // A new run of a bot whose run list is loaded goes to its top.
+      if (c.kind === "run" && c.botId) {
+        const ids = botRuns.value[c.botId];
+        if (ids && !ids.includes(c.id)) botRuns.value = { ...botRuns.value, [c.botId]: [c.id, ...ids] };
+      }
       break;
+    }
     case "accounts":
       accounts.value = m.accounts;
+      break;
+    case "bots":
+      bots.value = m.bots;
       break;
     case "error":
       showToast(m.message, "error");
@@ -229,12 +272,16 @@ function subscribe(id: string) {
 
 export async function refreshAll() {
   try {
-    const [convs, apprs, accts] = await Promise.all([
+    const [convs, apprs, accts, botList] = await Promise.all([
       api<Conversation[]>("GET", `/api/conversations${showArchived.value ? "?archived=1" : ""}`),
       api<Approval[]>("GET", "/api/approvals"),
       api<AccountState[]>("GET", "/api/accounts"),
+      api<BotSummary[]>("GET", "/api/bots"),
     ]);
-    conversations.value = convs;
+    // Keep bot threads and runs that came over the socket; the list endpoint returns chats only.
+    const keep = conversations.value.filter((c) => c.kind !== "chat" && !convs.some((x) => x.id === c.id));
+    conversations.value = [...convs, ...keep];
+    bots.value = botList;
     pending.value = Object.fromEntries(apprs.filter((a) => a.status === "pending").map((a) => [a.id, a]));
     accounts.value = accts;
   } catch {
@@ -252,8 +299,9 @@ export async function loadModels(account: Account, force = false) {
   }
 }
 
-export function selectConversation(id: string | null, opts?: { replace?: boolean }) {
+export function selectConversation(id: string | null, opts?: { replace?: boolean; keepBot?: boolean }) {
   const prev = activeId.value;
+  if (!opts?.keepBot) activeBotId.value = null;
   if (prev === id) {
     sidebarOpen.value = false;
     return;
@@ -262,6 +310,7 @@ export function selectConversation(id: string | null, opts?: { replace?: boolean
   activeId.value = id;
   sidebarOpen.value = false;
   const url = new URL(location.href);
+  url.searchParams.delete("b");
   if (id) url.searchParams.set("c", id);
   else url.searchParams.delete("c");
   if (opts?.replace || !id) history.replaceState(null, "", url);
@@ -274,12 +323,21 @@ export function selectConversation(id: string | null, opts?: { replace?: boolean
 }
 
 export async function newConversation(opts?: { quiet?: boolean }): Promise<Conversation | null> {
-  const cur = activeConv.value;
+  const cur = activeConv.value?.kind === "chat" ? activeConv.value : null;
+  nav.value = "chats";
   try {
     const c = await api<Conversation>(
       "POST",
       "/api/conversations",
-      cur ? { account: cur.account, model: cur.model, effort: cur.effort ?? undefined, thinkingDisplay: cur.thinkingDisplay } : {},
+      cur
+        ? {
+            account: cur.account,
+            model: cur.model,
+            effort: cur.effort ?? undefined,
+            thinkingDisplay: cur.thinkingDisplay,
+            permissionMode: cur.permissionMode,
+          }
+        : { permissionMode: lastChatMode() },
     );
     upsertConversation(c);
     // A draft typed before the conversation existed moves with it.
@@ -347,6 +405,114 @@ export function setThinkingDisplay(display: ThinkingDisplay) {
   if (id) sendClient({ type: "set_thinking_display", conversationId: id, display });
 }
 
+export function setPermissionMode(mode: PermissionMode) {
+  const c = activeConv.value;
+  if (!c) return;
+  if (c.kind === "chat") rememberChatMode(mode);
+  sendClient({ type: "set_permission_mode", conversationId: c.id, mode });
+}
+
+export function refreshContext(detail: "summary" | "full") {
+  const id = activeId.value;
+  if (id) sendClient({ type: "refresh_context", conversationId: id, detail });
+}
+
+// ---- Bots
+
+function upsertBot(b: BotSummary) {
+  const i = bots.value.findIndex((x) => x.id === b.id);
+  bots.value = i < 0 ? [...bots.value, b] : bots.value.map((x) => (x.id === b.id ? b : x));
+}
+
+/** Opens a bot's page. Its thread and runs open from there. */
+export function openBot(id: string | null, opts?: { replace?: boolean }) {
+  const prev = activeId.value;
+  if (prev) send({ type: "unsubscribe", conversationId: prev });
+  activeId.value = null;
+  activeBotId.value = id;
+  sidebarOpen.value = false;
+  if (id) nav.value = "bots";
+  const url = new URL(location.href);
+  url.searchParams.delete("c");
+  if (id) url.searchParams.set("b", id);
+  else url.searchParams.delete("b");
+  if (opts?.replace) history.replaceState(null, "", url);
+  else history.pushState(null, "", url);
+  if (id) void loadBotRuns(id);
+}
+
+export async function loadBotRuns(id: string) {
+  try {
+    const runs = await api<Conversation[]>("GET", `/api/bots/${id}/runs`);
+    for (const r of runs) upsertConversation(r);
+    botRuns.value = { ...botRuns.value, [id]: runs.map((r) => r.id) };
+  } catch {
+    /* the page shows what it has */
+  }
+}
+
+async function botCall<T>(what: string, fn: () => Promise<T>): Promise<T | null> {
+  try {
+    return await fn();
+  } catch (e) {
+    showToast(`Couldn't ${what}. ${(e as Error).message}`, "error");
+    return null;
+  }
+}
+
+export async function createBot(input: BotInput): Promise<BotSummary | null> {
+  const b = await botCall("create the bot", () => api<BotSummary>("POST", "/api/bots", input));
+  if (b) {
+    upsertBot(b);
+    openBot(b.id);
+  }
+  return b;
+}
+
+export async function updateBot(id: string, patch: Partial<BotInput> & { paused?: boolean }) {
+  const b = await botCall("update the bot", () => api<BotSummary>("PATCH", `/api/bots/${id}`, patch));
+  if (b) upsertBot(b);
+  return b;
+}
+
+export async function deleteBot(id: string) {
+  const ok = await botCall("delete the bot", () => api("DELETE", `/api/bots/${id}`));
+  if (ok !== null) {
+    bots.value = bots.value.filter((b) => b.id !== id);
+    if (activeBotId.value === id) openBot(null, { replace: true });
+  }
+}
+
+export async function resetBotThread(id: string) {
+  const b = await botCall("start a fresh session", () => api<BotSummary>("POST", `/api/bots/${id}/reset`));
+  if (b) showToast("Fresh session started. Memory stays.");
+}
+
+export async function addRoutine(botId: string, input: RoutineInput) {
+  return botCall("add the routine", () => api<Routine>("POST", `/api/bots/${botId}/routines`, input));
+}
+
+export async function updateRoutine(id: string, patch: Partial<RoutineInput> & { enabled?: boolean }) {
+  return botCall("update the routine", () => api<Routine>("PATCH", `/api/routines/${id}`, patch));
+}
+
+export async function deleteRoutine(id: string) {
+  return botCall("delete the routine", () => api("DELETE", `/api/routines/${id}`));
+}
+
+export async function runRoutineNow(id: string, botId: string) {
+  const r = await botCall("start the run", () => api<{ conversationId: string }>("POST", `/api/routines/${id}/run`));
+  if (r) {
+    showToast("Run started.");
+    void loadBotRuns(botId);
+  }
+  return r;
+}
+
+export async function loadBotMemory(id: string) {
+  return botCall("read the memory", () => api<{ bot: string; shared: string | null }>("GET", `/api/bots/${id}/memory`));
+}
+
 export function switchAccount(account: Account) {
   const id = activeId.value;
   if (id) sendClient({ type: "switch_account", conversationId: id, account });
@@ -371,8 +537,18 @@ export async function enterApp() {
   view.value = "app";
   startConnection();
   await refreshAll();
+  const wantedBot = new URL(location.href).searchParams.get("b");
+  if (wantedBot && bots.value.some((b) => b.id === wantedBot)) {
+    openBot(wantedBot, { replace: true });
+    return;
+  }
   const wanted = new URL(location.href).searchParams.get("c");
-  const list = conversations.value;
+  const list = conversations.value.filter((c) => c.kind === "chat");
+  if (wanted && !list.some((c) => c.id === wanted)) {
+    // A bot thread or run: subscribing fetches it.
+    selectConversation(wanted, { replace: true });
+    return;
+  }
   const pick = (wanted && list.find((c) => c.id === wanted)) || (matchMedia("(min-width: 900px)").matches ? list[0] : null);
   if (pick) selectConversation(pick.id, { replace: true });
   else selectConversation(null, { replace: true });
@@ -393,7 +569,9 @@ export async function boot() {
 // Back and forward between conversations.
 window.addEventListener("popstate", () => {
   if (view.value !== "app") return;
-  const id = new URL(location.href).searchParams.get("c");
+  const params = new URL(location.href).searchParams;
+  const id = params.get("c");
+  activeBotId.value = id ? null : params.get("b");
   const prev = activeId.value;
   if (prev === id) return;
   if (prev) send({ type: "unsubscribe", conversationId: prev });

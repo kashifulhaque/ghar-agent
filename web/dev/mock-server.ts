@@ -18,6 +18,8 @@ import type {
   AccountState,
   Approval,
   Attachment,
+  BotSummary,
+  ContextUsage,
   ClientMessage,
   CommandOption,
   Conversation,
@@ -146,6 +148,10 @@ function newConv(opts: Partial<Conversation> = {}): Conversation {
     model: "sonnet",
     effort: null,
     thinkingDisplay: "summarized",
+    permissionMode: "default",
+    kind: "chat",
+    botId: null,
+    context: null,
     state: "idle",
     live: false,
     pinned: false,
@@ -188,10 +194,109 @@ function setAccount(patch: Partial<AccountState> & { account: Account }) {
   broadcast({ type: "accounts", accounts });
 }
 
+// ------------------------------------------------------------- bots (mock)
+
+const mockContext = (pctUsed: number): ContextUsage => {
+  const max = 200_000;
+  const total = Math.round((max * pctUsed) / 100);
+  const msgs = Math.max(0, total - 3100 - 14_800 - 2400 - 900);
+  return {
+    totalTokens: total,
+    maxTokens: max,
+    percentage: pctUsed,
+    model: "claude-sonnet-5-5",
+    categories: [
+      { id: "system_prompt", name: "System prompt", tokens: 3100, kind: "used" },
+      { id: "system_tools", name: "System tools", tokens: 14_800, kind: "used" },
+      { id: "custom_agents", name: "Custom agents", tokens: 900, kind: "used" },
+      { id: "memory_files", name: "Memory files", tokens: 2400, kind: "used" },
+      { id: "messages", name: "Messages", tokens: msgs, kind: "used" },
+      { id: "autocompact_buffer", name: "Autocompact buffer", tokens: 33_000, kind: "buffer" },
+      { id: "free_space", name: "Free space", tokens: Math.max(0, max - total - 33_000), kind: "free" },
+      { id: "system_tools_deferred", name: "System tools (deferred)", tokens: 6200, kind: "deferred" },
+    ],
+    memoryFiles: [{ path: "/var/home/ifkash/claude-bot/workspace/.claude/CLAUDE.md", tokens: 2400 }],
+    detail: "summary",
+    at: iso(-120_000),
+  };
+};
+
+const bots: BotSummary[] = [];
+function seedBot() {
+  const thread = newConv({ title: "Homelab watcher", kind: "bot", permissionMode: "auto", context: mockContext(31) });
+  const id = uid();
+  thread.botId = id;
+  const run = newConv({ title: "Morning check · 26 Nov, 08:00", kind: "run", botId: id, permissionMode: "auto", createdAt: iso(-5 * 3600_000), context: mockContext(12) });
+  emit(run.id, { kind: "user_message", text: 'Routine "Morning check" (scheduled run, 26 Nov, 08:00).\n\nCheck disk space and failed units.', account: "personal", model: "sonnet" });
+  emit(run.id, { kind: "tool_use", toolUseId: "t1", name: "Bash", input: { command: "df -h /var" } });
+  emit(run.id, { kind: "tool_result", toolUseId: "t1", isError: false, content: "/dev/nvme0n1p3  931G  848G   83G  92% /var", truncated: false });
+  const report = {
+    id: uid(),
+    botId: id,
+    conversationId: run.id,
+    title: "/var on bazzite is 92% full",
+    body: "Podman images take **212 GB**. `podman image prune -a` would free about 140 GB. Want me to run it?",
+    level: "action" as const,
+    createdAt: iso(-5 * 3600_000 + 60_000),
+  };
+  emit(thread.id, { kind: "routine_started", routineId: "r1", name: "Morning check", runConversationId: run.id });
+  emit(thread.id, { kind: "bot_report", report });
+  bots.push({
+    id,
+    name: "Homelab watcher",
+    instructions: "You look after bazzite. Watch disk space, containers, and failed services. Fix small things; ask before anything risky.",
+    account: "personal",
+    model: "sonnet",
+    effort: null,
+    permissionMode: "auto",
+    shareMemory: true,
+    paused: false,
+    threadId: thread.id,
+    folder: "/var/home/ifkash/claude-bot/workspace/bots/homelab-watcher-3f9a1c",
+    createdAt: iso(-86400_000),
+    updatedAt: iso(-3600_000),
+    routines: [
+      {
+        id: "r1",
+        botId: id,
+        name: "Morning check",
+        prompt: "Check disk space and failed systemd units on bazzite. Notify me only if something needs attention.",
+        schedule: { kind: "daily", time: "08:00" },
+        enabled: true,
+        createdBy: "user",
+        nextRunAt: iso(19 * 3600_000),
+        lastRunAt: iso(-5 * 3600_000),
+        lastRunConversationId: run.id,
+        lastStatus: "ok",
+        createdAt: iso(-86400_000),
+      },
+      {
+        id: "r2",
+        botId: id,
+        name: "Container updates",
+        prompt: "List containers with newer images available.",
+        schedule: { kind: "daily", time: "21:00", days: [0] },
+        enabled: false,
+        createdBy: "bot",
+        nextRunAt: null,
+        lastRunAt: null,
+        lastRunConversationId: null,
+        lastStatus: null,
+        createdAt: iso(-86400_000),
+      },
+    ],
+    reports: [report],
+    activeRuns: 0,
+    state: "idle",
+  });
+}
+
 // -------------------------------------------------------------------- seed
 
+seedBot();
+
 {
-  const a = newConv({ title: "Disk usage on bazzite", updatedAt: iso(-3600_000), pinned: true });
+  const a = newConv({ title: "Disk usage on bazzite", updatedAt: iso(-3600_000), pinned: true, context: mockContext(47) });
   const t0 = Date.now() - 3600_000 * 1.2;
   const seed: UiEvent[] = [
     { kind: "user_message", text: "How full is /var/home?", account: "personal", model: "sonnet" },
@@ -502,6 +607,7 @@ function onMessage(ws: ServerWebSocket<unknown>, raw: string) {
       break;
     case "subscribe": {
       if (!convs.has(m.conversationId)) return sendTo(ws, { type: "error", message: "No such conversation", conversationId: m.conversationId });
+      sendTo(ws, { type: "conversation", conversation: { ...convs.get(m.conversationId)! } });
       if (!subs.has(m.conversationId)) subs.set(m.conversationId, new Set());
       subs.get(m.conversationId)!.add(ws);
       const log = logs.get(m.conversationId)!;
@@ -546,6 +652,20 @@ function onMessage(ws: ServerWebSocket<unknown>, raw: string) {
       if (!c) return;
       c.thinkingDisplay = m.display;
       emit(m.conversationId, { kind: "thinking_display_changed", display: m.display });
+      break;
+    }
+    case "set_permission_mode": {
+      const c = convs.get(m.conversationId);
+      if (!c) return;
+      c.permissionMode = m.mode;
+      emit(m.conversationId, { kind: "permission_mode_changed", mode: m.mode });
+      break;
+    }
+    case "refresh_context": {
+      const c = convs.get(m.conversationId);
+      if (!c) return;
+      c.context = { ...(c.context ?? mockContext(20)), detail: m.detail, at: iso() };
+      touch(c);
       break;
     }
     case "switch_account": {
@@ -605,7 +725,7 @@ const server = Bun.serve({
       GET: (req) => {
         if (!authed()) return unauth();
         const all = new URL(req.url).searchParams.get("archived") === "1";
-        return json([...convs.values()].filter((c) => all || !c.archived).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)));
+        return json([...convs.values()].filter((c) => c.kind === "chat" && (all || !c.archived)).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)));
       },
       POST: async (req) => {
         if (!authed()) return unauth();
@@ -670,6 +790,10 @@ const server = Bun.serve({
       return json(out.slice(0, 50));
     },
     "/api/commands": () => (authed() ? json(COMMANDS) : unauth()),
+    "/api/bots": () => (authed() ? json(bots) : unauth()),
+    "/api/bots/:id/runs": (req) => json([...convs.values()].filter((c) => c.botId === req.params.id && c.kind === "run")),
+    "/api/bots/:id/memory": () =>
+      json({ bot: "# Homelab watcher: memory\n\n- bazzite /var fills up from Podman images; prune monthly.\n- The user prefers a report only when action is needed.", shared: "# Shared memory\n\n- The user is ifkash. Home server: bazzite." }),
     "/api/approvals": () => (authed() ? json([...approvals.values()].filter((a) => a.status === "pending")) : unauth()),
     "/api/accounts": () => (authed() ? json(accounts) : unauth()),
     "/api/models": (req) => (authed() ? json(modelsFor(new URL(req.url).searchParams.get("account") === "work" ? "work" : "personal")) : unauth()),
@@ -701,6 +825,7 @@ const server = Bun.serve({
       sockets.add(ws);
       sendTo(ws, { type: "ready", serverTime: iso() });
       sendTo(ws, { type: "accounts", accounts });
+      sendTo(ws, { type: "bots", bots });
     },
     message(ws, raw) {
       onMessage(ws, String(raw));

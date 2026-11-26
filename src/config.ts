@@ -36,6 +36,10 @@ export interface Config {
   cookieName: string;
   vapid: VapidConfig;
   version: string;
+  /** IANA time zone for routine schedules, for example "Asia/Kolkata". */
+  timeZone: string;
+  /** How often the scheduler looks for due routines. */
+  schedulerTickMs: number;
 }
 
 type Env = Record<string, string | undefined>;
@@ -156,6 +160,8 @@ export function loadConfig(env: Env = process.env): Config {
     cookieName: secureCookies ? "__Host-cb_session" : "cb_session",
     vapid: loadVapid(env, dataDir, publicOrigin, rpId),
     version: readVersion(),
+    timeZone: env.BOT_TIME_ZONE || env.TZ || Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
+    schedulerTickMs: intFrom(env, "SCHEDULER_TICK_MS", 20_000),
   };
 }
 

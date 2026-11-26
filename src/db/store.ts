@@ -5,7 +5,14 @@ import type {
   AccountState,
   Approval,
   Attachment,
+  Bot,
+  BotReport,
+  ContextUsage,
+  ConversationKind,
   EffortLevel,
+  PermissionMode,
+  Routine,
+  Schedule,
   ThinkingDisplay,
   Conversation,
   ConversationState,
@@ -28,6 +35,10 @@ interface ConversationRow {
   last_total_cost: number;
   effort: string | null;
   thinking_display: string;
+  permission_mode: string;
+  kind: string;
+  bot_id: string | null;
+  context: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -50,6 +61,31 @@ export interface ConversationPatch {
   lastTotalCost?: number;
   effort?: EffortLevel | null;
   thinkingDisplay?: ThinkingDisplay;
+  permissionMode?: PermissionMode;
+  context?: ContextUsage | null;
+}
+
+export interface BotPatch {
+  name?: string;
+  instructions?: string;
+  account?: Account;
+  model?: string;
+  effort?: EffortLevel | null;
+  permissionMode?: PermissionMode;
+  shareMemory?: boolean;
+  paused?: boolean;
+  archived?: boolean;
+}
+
+export interface RoutinePatch {
+  name?: string;
+  prompt?: string;
+  schedule?: Schedule;
+  enabled?: boolean;
+  nextRunAt?: string | null;
+  lastRunAt?: string | null;
+  lastRunConversationId?: string | null;
+  lastStatus?: Routine["lastStatus"];
 }
 
 export interface PasskeyRow {
@@ -90,12 +126,16 @@ export class Store {
     model: string;
     effort?: EffortLevel | null;
     thinkingDisplay?: ThinkingDisplay;
+    permissionMode?: PermissionMode;
+    kind?: ConversationKind;
+    botId?: string | null;
   }): ConversationInternals {
     const now = nowIso();
     this.db
       .query(
-        `INSERT INTO conversations (id, title, account, model, effort, thinking_display, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO conversations (id, title, account, model, effort, thinking_display, permission_mode, kind, bot_id,
+                                    created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         input.id,
@@ -104,6 +144,9 @@ export class Store {
         input.model,
         input.effort ?? null,
         input.thinkingDisplay ?? "summarized",
+        input.permissionMode ?? "default",
+        input.kind ?? "chat",
+        input.botId ?? null,
         now,
         now,
       );
@@ -121,14 +164,29 @@ export class Store {
     return conv;
   }
 
+  /** Chats only. Bot threads and runs are listed through their bot. */
   listConversations(includeArchived: boolean): ConversationInternals[] {
     const rows = this.db
       .query(
-        `SELECT * FROM conversations ${includeArchived ? "" : "WHERE archived = 0"}
+        `SELECT * FROM conversations WHERE kind = 'chat' ${includeArchived ? "" : "AND archived = 0"}
          ORDER BY updated_at DESC`,
       )
       .all() as ConversationRow[];
     return rows.map((r) => this.mapConversation(r));
+  }
+
+  listBotConversations(botId: string, kind: ConversationKind, limit = 50): ConversationInternals[] {
+    const rows = this.db
+      .query("SELECT * FROM conversations WHERE bot_id = ? AND kind = ? ORDER BY created_at DESC LIMIT ?")
+      .all(botId, kind, limit) as ConversationRow[];
+    return rows.map((r) => this.mapConversation(r));
+  }
+
+  countActiveRuns(botId: string): number {
+    const row = this.db
+      .query("SELECT COUNT(*) AS n FROM conversations WHERE bot_id = ? AND kind = 'run' AND status IN ('running', 'waiting_approval')")
+      .get(botId) as { n: number };
+    return row.n;
   }
 
   updateConversation(id: string, patch: ConversationPatch, touch = true): ConversationInternals {
@@ -149,6 +207,8 @@ export class Store {
     if (patch.lastTotalCost !== undefined) add("last_total_cost", patch.lastTotalCost);
     if (patch.effort !== undefined) add("effort", patch.effort);
     if (patch.thinkingDisplay !== undefined) add("thinking_display", patch.thinkingDisplay);
+    if (patch.permissionMode !== undefined) add("permission_mode", patch.permissionMode);
+    if (patch.context !== undefined) add("context", patch.context === null ? null : JSON.stringify(patch.context));
     if (touch) add("updated_at", nowIso());
     if (sets.length > 0) {
       this.db.query(`UPDATE conversations SET ${sets.join(", ")} WHERE id = ?`).run(...values, id);
@@ -169,6 +229,10 @@ export class Store {
       model: row.model,
       effort: (row.effort as EffortLevel | null) ?? null,
       thinkingDisplay: row.thinking_display as ThinkingDisplay,
+      permissionMode: (row.permission_mode as PermissionMode) ?? "default",
+      kind: (row.kind as ConversationKind) ?? "chat",
+      botId: row.bot_id ?? null,
+      context: row.context ? (JSON.parse(row.context) as ContextUsage) : null,
       state: row.status as ConversationState,
       live: this.isLive(row.id),
       pinned: row.pinned === 1,
@@ -180,6 +244,178 @@ export class Store {
       sessionId: row.session_id,
       lastTotalCost: row.last_total_cost,
     };
+  }
+
+  // ---- Bots, routines, reports ----
+
+  insertBot(b: Bot): void {
+    this.db
+      .query(
+        `INSERT INTO bots (id, name, instructions, account, model, effort, permission_mode, share_memory, paused,
+                           thread_id, folder, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        b.id,
+        b.name,
+        b.instructions,
+        b.account,
+        b.model,
+        b.effort,
+        b.permissionMode,
+        b.shareMemory ? 1 : 0,
+        b.paused ? 1 : 0,
+        b.threadId,
+        b.folder,
+        b.createdAt,
+        b.updatedAt,
+      );
+  }
+
+  getBot(id: string): Bot | null {
+    const r = this.db.query("SELECT * FROM bots WHERE id = ? AND archived = 0").get(id) as Record<string, any> | null;
+    return r ? this.mapBot(r) : null;
+  }
+
+  listBots(): Bot[] {
+    const rows = this.db.query("SELECT * FROM bots WHERE archived = 0 ORDER BY created_at ASC").all() as Record<string, any>[];
+    return rows.map((r) => this.mapBot(r));
+  }
+
+  updateBot(id: string, patch: BotPatch): Bot | null {
+    const sets: string[] = [];
+    const values: (string | number | null)[] = [];
+    const add = (column: string, value: string | number | null) => {
+      sets.push(`${column} = ?`);
+      values.push(value);
+    };
+    if (patch.name !== undefined) add("name", patch.name);
+    if (patch.instructions !== undefined) add("instructions", patch.instructions);
+    if (patch.account !== undefined) add("account", patch.account);
+    if (patch.model !== undefined) add("model", patch.model);
+    if (patch.effort !== undefined) add("effort", patch.effort);
+    if (patch.permissionMode !== undefined) add("permission_mode", patch.permissionMode);
+    if (patch.shareMemory !== undefined) add("share_memory", patch.shareMemory ? 1 : 0);
+    if (patch.paused !== undefined) add("paused", patch.paused ? 1 : 0);
+    if (patch.archived !== undefined) add("archived", patch.archived ? 1 : 0);
+    add("updated_at", nowIso());
+    this.db.query(`UPDATE bots SET ${sets.join(", ")} WHERE id = ?`).run(...values, id);
+    return this.getBot(id);
+  }
+
+  private mapBot(r: Record<string, any>): Bot {
+    return {
+      id: r.id,
+      name: r.name,
+      instructions: r.instructions,
+      account: r.account as Account,
+      model: r.model,
+      effort: (r.effort as EffortLevel | null) ?? null,
+      permissionMode: r.permission_mode as PermissionMode,
+      shareMemory: r.share_memory === 1,
+      paused: r.paused === 1,
+      threadId: r.thread_id,
+      folder: r.folder,
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+    };
+  }
+
+  insertRoutine(r: Routine): void {
+    this.db
+      .query(
+        `INSERT INTO routines (id, bot_id, name, prompt, schedule, enabled, created_by, next_run_at, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(r.id, r.botId, r.name, r.prompt, JSON.stringify(r.schedule), r.enabled ? 1 : 0, r.createdBy, r.nextRunAt, r.createdAt);
+  }
+
+  getRoutine(id: string): Routine | null {
+    const r = this.db.query("SELECT * FROM routines WHERE id = ?").get(id) as Record<string, any> | null;
+    return r ? this.mapRoutine(r) : null;
+  }
+
+  listRoutines(botId?: string): Routine[] {
+    const q = botId
+      ? this.db.query("SELECT * FROM routines WHERE bot_id = ? ORDER BY created_at ASC").all(botId)
+      : this.db.query("SELECT * FROM routines ORDER BY created_at ASC").all();
+    return (q as Record<string, any>[]).map((r) => this.mapRoutine(r));
+  }
+
+  /** Enabled routines of active, unpaused bots whose next run is at or before the given time. */
+  listDueRoutines(nowIsoTime: string): Routine[] {
+    const rows = this.db
+      .query(
+        `SELECT r.* FROM routines r JOIN bots b ON b.id = r.bot_id
+         WHERE r.enabled = 1 AND b.paused = 0 AND b.archived = 0 AND r.next_run_at IS NOT NULL AND r.next_run_at <= ?
+         ORDER BY r.next_run_at ASC`,
+      )
+      .all(nowIsoTime) as Record<string, any>[];
+    return rows.map((r) => this.mapRoutine(r));
+  }
+
+  updateRoutine(id: string, patch: RoutinePatch): Routine | null {
+    const sets: string[] = [];
+    const values: (string | number | null)[] = [];
+    const add = (column: string, value: string | number | null) => {
+      sets.push(`${column} = ?`);
+      values.push(value);
+    };
+    if (patch.name !== undefined) add("name", patch.name);
+    if (patch.prompt !== undefined) add("prompt", patch.prompt);
+    if (patch.schedule !== undefined) add("schedule", JSON.stringify(patch.schedule));
+    if (patch.enabled !== undefined) add("enabled", patch.enabled ? 1 : 0);
+    if (patch.nextRunAt !== undefined) add("next_run_at", patch.nextRunAt);
+    if (patch.lastRunAt !== undefined) add("last_run_at", patch.lastRunAt);
+    if (patch.lastRunConversationId !== undefined) add("last_run_conversation_id", patch.lastRunConversationId);
+    if (patch.lastStatus !== undefined) add("last_status", patch.lastStatus);
+    if (sets.length > 0) this.db.query(`UPDATE routines SET ${sets.join(", ")} WHERE id = ?`).run(...values, id);
+    return this.getRoutine(id);
+  }
+
+  deleteRoutine(id: string): boolean {
+    return this.db.query("DELETE FROM routines WHERE id = ?").run(id).changes === 1;
+  }
+
+  private mapRoutine(r: Record<string, any>): Routine {
+    return {
+      id: r.id,
+      botId: r.bot_id,
+      name: r.name,
+      prompt: r.prompt,
+      schedule: JSON.parse(r.schedule) as Schedule,
+      enabled: r.enabled === 1,
+      createdBy: r.created_by === "bot" ? "bot" : "user",
+      nextRunAt: r.next_run_at ?? null,
+      lastRunAt: r.last_run_at ?? null,
+      lastRunConversationId: r.last_run_conversation_id ?? null,
+      lastStatus: (r.last_status as Routine["lastStatus"]) ?? null,
+      createdAt: r.created_at,
+    };
+  }
+
+  insertReport(r: BotReport): void {
+    this.db
+      .query("INSERT INTO bot_reports (id, bot_id, conversation_id, title, body, level, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+      .run(r.id, r.botId, r.conversationId, r.title, r.body, r.level, r.createdAt);
+  }
+
+  /** Newest first. With several bot IDs, the reports of all of them. */
+  listReports(botIds: string[], limit: number): BotReport[] {
+    if (botIds.length === 0) return [];
+    const marks = botIds.map(() => "?").join(", ");
+    const rows = this.db
+      .query(`SELECT * FROM bot_reports WHERE bot_id IN (${marks}) ORDER BY created_at DESC LIMIT ?`)
+      .all(...botIds, limit) as Record<string, any>[];
+    return rows.map((r) => ({
+      id: r.id,
+      botId: r.bot_id,
+      conversationId: r.conversation_id,
+      title: r.title,
+      body: r.body,
+      level: r.level as BotReport["level"],
+      createdAt: r.created_at,
+    }));
   }
 
   // ---- Event log ----

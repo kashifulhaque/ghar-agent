@@ -7,6 +7,8 @@ export interface BrokerHooks {
   /** Appends the event to the conversation log and publishes it. */
   emit(conversationId: string, event: UiEvent): void;
   setState(conversationId: string, state: ConversationState): void;
+  /** Called after the user decides. Optional. */
+  onDecision?(approval: Approval, decision: Decision): void;
 }
 
 interface Pending {
@@ -25,6 +27,8 @@ export function approvalTitle(tool: string, input: Record<string, unknown>): str
     return input.file_path;
   }
   if (tool === "WebFetch" && typeof input.url === "string") return input.url;
+  if (tool === "mcp__bot__schedule_routine" && typeof input.name === "string") return `New routine: ${input.name} (${String(input.when ?? "")})`;
+  if (tool === "ExitPlanMode") return "Approve the plan and start working";
   if (tool.startsWith("mcp__")) return tool.split("__").slice(1).join(": ");
   return tool;
 }
@@ -133,12 +137,14 @@ export class PermissionBroker {
       if (scope === "conversation") this.remember(approval);
       this.finish(p, "allowed", `allowed:${scope}`, scope, note);
       p.resolve({ behavior: "allow", updatedInput: approval.input });
+      this.hooks.onDecision?.(approval, "allow");
     } else {
       this.finish(p, "denied", "denied", undefined, note);
       p.resolve({
         behavior: "deny",
         message: note ? `The user denied this request: ${note}` : "The user denied this request.",
       });
+      this.hooks.onDecision?.(approval, "deny");
     }
     return true;
   }

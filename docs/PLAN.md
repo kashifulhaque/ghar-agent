@@ -260,6 +260,44 @@ Pending approvals live in the database, so they survive a reconnect. In a
 later milestone, a Web Push notification announces an approval while the PWA
 is in the background.
 
+### Permission modes
+
+Each conversation has a permission mode, set from the header: **Manual**
+(`default`, the table in [Permissions](#permissions)), **Accept edits**,
+**Auto** (a classifier decides and asks through `canUseTool` when it can't),
+**Plan**, and **Bypass**. The deny rules apply in every mode. Every query
+starts with `allowDangerouslySkipPermissions: true` so that the picker can
+switch to bypass without a restart. The server records the mode Claude Code
+reports in `system/init`, `system/status`, and the `setPermissionMode()`
+reply, because an account's managed policy can refuse a mode. Approving an
+`ExitPlanMode` request returns the conversation to the mode it had before
+planning.
+
+### Bots (agent mode)
+
+Bots follow xAI's Grok Bot: a named, persistent agent that you message like a
+colleague, that runs routines on a schedule, and that comes back only when it
+needs approval or has something to report.
+
+- **Parts:** a bot row (instructions, account, model, mode, memory sharing),
+  a main thread, a folder with `MEMORY.md`, routines, and reports.
+- **Context:** one ever-growing thread would fill the context window, so each
+  routine run is a separate conversation. A run starts with the bot's
+  instructions, its `MEMORY.md`, and its recent reports in the system prompt.
+  Only `notify` reports reach the thread, as short entries.
+- **Sharing:** bots are separate by default. With sharing on, a bot also gets
+  `bots/shared/MEMORY.md` and the recent reports of other sharing bots.
+- **Tools:** an in-process MCP server per query. `notify`, `list_routines`,
+  and `set_routine_enabled` run without asking; `schedule_routine` asks the
+  user from inside its handler, so it asks in every mode. Allow rules let a
+  bot edit its own folder (and the shared one) without asking.
+- **Scheduler:** a 20-second tick starts due routines while a live slot is
+  free. A routine skips a run when its account's quota is used up or its
+  previous run is still going. Missed runs during downtime run once at
+  start-up. Intervals are at least 15 minutes.
+- **Notifications:** a report sends a Web Push. A successful run without a
+  report sends nothing; a failed run does.
+
 ### Access to `ifkash-vm`
 
 The purpose of this access is still open, so the first version gives the agent

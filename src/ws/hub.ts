@@ -9,7 +9,8 @@ import type { Store } from "../db/store.ts";
 import { originAllowed } from "../http/security.ts";
 import { log, logError } from "../log.ts";
 import type { PushService } from "../push.ts";
-import type { AccountState, ClientMessage, Conversation, ServerMessage, StoredEvent } from "../shared/protocol.ts";
+import type { BotManager } from "../agent/bots.ts";
+import type { AccountState, BotSummary, ClientMessage, Conversation, ServerMessage, StoredEvent } from "../shared/protocol.ts";
 
 export interface WsData {
   subs: Set<string>;
@@ -52,6 +53,12 @@ const clientMessage = z.discriminatedUnion("type", [
     display: z.enum(["summarized", "omitted"]),
   }),
   z.object({ type: z.literal("switch_account"), conversationId: id, account: z.enum(["personal", "work"]) }),
+  z.object({
+    type: z.literal("set_permission_mode"),
+    conversationId: id,
+    mode: z.enum(["default", "acceptEdits", "auto", "plan", "bypassPermissions"]),
+  }),
+  z.object({ type: z.literal("refresh_context"), conversationId: id, detail: z.enum(["summary", "full"]) }),
   z.object({ type: z.literal("ping"), t: z.number() }),
 ]) satisfies z.ZodType<ClientMessage>;
 
@@ -62,6 +69,7 @@ export interface HubDeps {
   sessions: SessionManager;
   accounts: AccountManager;
   push: PushService;
+  bots?: BotManager;
 }
 
 /** Owns every browser socket. It receives publications from the agent runtime and fans them out. */
@@ -88,6 +96,7 @@ export class Hub implements Publisher {
       this.sockets.add(ws);
       this.send(ws, { type: "ready", serverTime: new Date().toISOString() });
       this.send(ws, { type: "accounts", accounts: this.deps.accounts.list() });
+      if (this.deps.bots) this.send(ws, { type: "bots", bots: this.deps.bots.list() });
     },
     close: (ws) => {
       this.sockets.delete(ws);
@@ -155,6 +164,16 @@ export class Hub implements Publisher {
       case "switch_account":
         sessions.switchAccount(msg.conversationId, msg.account);
         return;
+      case "set_permission_mode":
+        sessions
+          .setPermissionMode(msg.conversationId, msg.mode)
+          .catch((err) => this.sendFailure(ws, err, msg.conversationId, "Changing the permission mode failed."));
+        return;
+      case "refresh_context":
+        sessions
+          .refreshContext(msg.conversationId, msg.detail)
+          .catch((err) => this.sendFailure(ws, err, msg.conversationId, "Counting the context failed."));
+        return;
     }
   }
 
@@ -218,8 +237,8 @@ export class Hub implements Publisher {
       watched = true;
       this.send(ws, eventMessage(conversationId, stored));
     }
-    const title = this.deps.store.getConversation(conversationId)?.title ?? "Claude bot";
-    this.deps.push.notify(conversationId, title, stored.event, watched).catch((err) => logError("Push failed", err));
+    const conv = this.deps.store.getConversation(conversationId);
+    this.deps.push.notify(conversationId, conv?.title ?? "Claude bot", stored.event, watched, conv?.kind ?? "chat").catch((err) => logError("Push failed", err));
   }
 
   delta(conversationId: string, text: string, channel: "text" | "thinking" = "text"): void {
@@ -234,6 +253,10 @@ export class Hub implements Publisher {
 
   accounts(accounts: AccountState[]): void {
     this.broadcast({ type: "accounts", accounts });
+  }
+
+  bots(bots: BotSummary[]): void {
+    this.broadcast({ type: "bots", bots });
   }
 
   error(message: string, conversationId?: string): void {

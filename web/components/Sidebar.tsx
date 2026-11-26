@@ -3,7 +3,9 @@ import type { Conversation } from "../../src/shared/protocol.ts";
 import { relTime } from "../lib/format.ts";
 import {
   activeId,
+  bots,
   conversations,
+  nav,
   newConversation,
   patchConversation,
   pending,
@@ -11,9 +13,30 @@ import {
   selectConversation,
   showArchived,
 } from "../lib/store.ts";
+import { BotList } from "./Bots.tsx";
 import { Icon } from "./Icon.tsx";
 
+/** The sidebar: chats or bots, with a switch between them. */
 export function ConversationList() {
+  const tab = nav.value;
+  const needBots = Object.values(pending.value).some((a) => conversations.value.find((c) => c.id === a.conversationId)?.kind !== "chat");
+  return (
+    <div class="clist">
+      <div class="seg nav-tabs" role="tablist" aria-label="Sections">
+        <button type="button" role="tab" aria-selected={tab === "chats"} class={tab === "chats" ? "on" : ""} onClick={() => (nav.value = "chats")}>
+          Chats
+        </button>
+        <button type="button" role="tab" aria-selected={tab === "bots"} class={tab === "bots" ? "on" : ""} onClick={() => (nav.value = "bots")}>
+          Bots{bots.value.length > 0 && <span class="num muted"> {bots.value.length}</span>}
+          {needBots && <span class="nav-alert" aria-label="A bot needs you" />}
+        </button>
+      </div>
+      {tab === "chats" ? <ChatList /> : <BotList />}
+    </div>
+  );
+}
+
+function ChatList() {
   const [q, setQ] = useState("");
   const [menu, setMenu] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
@@ -29,6 +52,7 @@ export function ConversationList() {
   const { pinned, recent } = useMemo(() => {
     const needle = q.trim().toLowerCase();
     const list = all
+      .filter((c) => c.kind === "chat")
       .filter((c) => (arch ? c.archived : !c.archived))
       .filter((c) => !needle || c.title.toLowerCase().includes(needle))
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
@@ -127,7 +151,7 @@ export function ConversationList() {
   );
 
   return (
-    <nav class="clist" aria-label="Conversations">
+    <nav class="clist-inner" aria-label="Conversations">
       <div class="clist-top">
         <p class="eyebrow">{arch ? "Archived" : "Conversations"}</p>
         <button type="button" class="btn primary small" onClick={() => void newConversation()}>
