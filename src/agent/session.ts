@@ -20,7 +20,7 @@ import type {
   ThinkingDisplay,
   UiEvent,
 } from "../shared/protocol.ts";
-import { type AccountManager, buildEnv, copyTranscript, turnCost } from "./accounts.ts";
+import { type AccountManager, buildEnv, copyTranscript, deleteTranscripts, turnCost } from "./accounts.ts";
 import { APP_COMMANDS, toClaudeCommands } from "./commands.ts";
 import { truncateInput } from "./limits.ts";
 import { EFFORT_ORDER, FALLBACK_MODELS, buildModelOptions, clampEffort, findModel } from "./models.ts";
@@ -304,19 +304,92 @@ export class SessionManager {
 
   patchConversation(
     id: string,
-    patch: { title?: string; pinned?: boolean; archived?: boolean; cwd?: string },
+    patch: {
+      title?: string;
+      pinned?: boolean;
+      archived?: boolean;
+      cwd?: string;
+      mcpServers?: string[] | null;
+      connectors?: ConnectorId[] | null;
+    },
   ): Conversation {
-    if (!this.store.getConversation(id)) throw new UserError("That conversation doesn't exist.");
-    const { cwd, ...rest } = patch;
-    // Validate the folder first, so a refused change leaves the other fields alone.
+    const conv = this.store.getConversation(id);
+    if (!conv) throw new UserError("That conversation doesn't exist.");
+    const { cwd, mcpServers, connectors, ...rest } = patch;
+    // Validate the tool selection first, so a refused change leaves the other fields alone.
+    const toolsChanged = this.checkTools(conv, mcpServers, connectors);
+    // Validate the folder next, for the same reason.
     if (cwd !== undefined) this.setCwd(id, cwd);
     patch = rest;
     this.store.updateConversation(id, patch, false);
+    if (toolsChanged) this.applyTools(id, mcpServers, connectors);
     if (patch.archived) {
       const live = this.live.get(id);
       if (live && live.pendingTurns === 0) this.closeLive(id);
     }
     return this.publishConversation(id);
+  }
+
+  /**
+   * Checks a change to a chat's tool selection and returns whether it changes anything. Only chats have
+   * a selection, and it can't change while a turn runs, because the running query keeps its tools.
+   * The next turn after a change starts with the new set.
+   */
+  private checkTools(
+    conv: ConversationInternals,
+    mcpServers: string[] | null | undefined,
+    connectors: ConnectorId[] | null | undefined,
+  ): boolean {
+    const same = (a: readonly string[] | null, b: readonly string[] | null | undefined) =>
+      b === undefined || JSON.stringify(a === null ? null : [...a].sort()) === JSON.stringify(b === null ? null : [...b].sort());
+    if (same(conv.mcpServers, mcpServers) && same(conv.connectors, connectors)) return false;
+    if (conv.kind !== "chat") throw new UserError("A bot's tools come from the bot. Change them on the bot page.");
+    if (this.isBusy(conv.id)) throw new UserError("Stop the current turn first.");
+    for (const serverId of mcpServers ?? []) {
+      if (!this.store.getMcpServer(serverId)) throw new UserError("One of those MCP servers doesn't exist.");
+    }
+    return true;
+  }
+
+  private applyTools(id: string, mcpServers: string[] | null | undefined, connectors: ConnectorId[] | null | undefined): void {
+    const unique = <T>(list: T[] | null | undefined) => (list ? [...new Set(list)] : list);
+    this.store.updateConversation(id, { mcpServers: unique(mcpServers), connectors: unique(connectors) }, false);
+    // The next turn starts a query with the new set. The transcript resumes.
+    this.closeLive(id);
+  }
+
+  /**
+   * Deletes a conversation for good: stops a running turn, closes its query, and removes its rows,
+   * uploaded files, and SDK transcript. Chats and bot runs can go. A bot's main thread can't.
+   */
+  deleteConversation(id: string): void {
+    const conv = this.store.getConversation(id);
+    if (!conv) throw new UserError("That conversation doesn't exist.");
+    if (conv.kind === "bot") {
+      throw new UserError("A bot's main thread can't be deleted. Reset the thread, or delete the bot.");
+    }
+    // Stop the turn and expire its approvals before the rows go. Closing the query ends the process.
+    this.broker.cancelConversation(id, "The conversation was deleted.");
+    const live = this.live.get(id);
+    if (live && live.pendingTurns > 0) this.interrupt(id);
+    this.closeLive(id);
+    this.broker.forgetConversation(id);
+
+    this.store.deleteConversation(id);
+    try {
+      this.uploads.removeFiles(id);
+    } catch (err) {
+      logError("Removing uploaded files failed", err);
+    }
+    if (conv.sessionId) {
+      try {
+        deleteTranscripts(this.cfg, conv.sessionId);
+      } catch (err) {
+        logError("Removing the transcript failed", err);
+      }
+    }
+    this.bus.conversationDeleted?.(id);
+    if (conv.botId) this.botRuntime?.onConversationChanged(toProtocolConversation(conv));
   }
 
   models(account: Account): ModelOption[] {
@@ -755,6 +828,14 @@ export class SessionManager {
     this.live.set(conv.id, live);
     void this.pump(live);
     return live;
+  }
+
+  /** A live query of the account that has no turn running and no pending approval, or null. */
+  idleQuery(account: Account): Query | null {
+    for (const l of this.live.values()) {
+      if (l.account === account && !l.closing && l.pendingTurns === 0 && !this.hasPendingApproval(l.id)) return l.q;
+    }
+    return null;
   }
 
   /** Closes the least recently used idle query when the cap is reached. */

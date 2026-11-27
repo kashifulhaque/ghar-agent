@@ -1,0 +1,246 @@
+{
+ "servers": [
+  {
+   "server": {
+    "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+    "name": "app.linear/linear",
+    "description": "Find and manage issues, projects, and documents in your Linear workspace.",
+    "title": "Linear",
+    "version": "1.0.2",
+    "websiteUrl": "https://linear.app",
+    "remotes": [
+     {
+      "type": "streamable-http",
+      "url": "https://mcp.linear.app/mcp"
+     },
+     {
+      "type": "streamable-http",
+      "url": "https://mcp.linear.app/mcp/readonly"
+     }
+    ]
+   },
+   "_meta": {
+    "io.modelcontextprotocol.registry/official": {
+     "status": "active",
+     "statusChangedAt": "2026-10-22T16:47:17.1938Z",
+     "publishedAt": "2026-10-22T16:47:17.1938Z",
+     "updatedAt": "2026-10-22T16:47:17.1938Z",
+     "isLatest": true
+    }
+   }
+  },
+  {
+   "server": {
+    "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+    "name": "co.civai.nova/mcp-linear",
+    "description": "Issues, projects, cycles, and roadmaps via the official Linear hosted MCP server.",
+    "title": "Linear by Nova (CIVAI)",
+    "version": "1.0.0",
+    "websiteUrl": "https://nova.civai.co/agent/mcp-linear",
+    "remotes": [
+     {
+      "type": "streamable-http",
+      "url": "https://nova.civai.co/mcp/agents/mcp-linear"
+     }
+    ]
+   },
+   "_meta": {
+    "io.modelcontextprotocol.registry/official": {
+     "status": "active",
+     "statusChangedAt": "2026-11-02T09:03:25.482282Z",
+     "publishedAt": "2026-11-02T09:03:25.482282Z",
+     "updatedAt": "2026-11-02T09:03:25.482282Z",
+     "isLatest": true
+    }
+   }
+  },
+  {
+   "server": {
+    "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+    "name": "dev.wirecat/linear-cli",
+    "description": "linear for agents over MCP. Set up a profile with the linear CLI first.",
+    "title": "WireCat linear",
+    "repository": {
+     "url": "https://github.com/WireCatLabs/linear-cli",
+     "source": "github"
+    },
+    "version": "0.6.0",
+    "websiteUrl": "https://wirecat.dev/en/docs/linear",
+    "packages": [
+     {
+      "registryType": "npm",
+      "identifier": "@wirecat/linear-cli",
+      "version": "0.6.0",
+      "runtimeHint": "npx",
+      "transport": {
+       "type": "stdio"
+      },
+      "packageArguments": [
+       {
+        "type": "positional",
+        "value": "mcp"
+       },
+       {
+        "type": "positional",
+        "value": "serve"
+       },
+       {
+        "description": "The profiles this server serves: one name, a comma-separated list such as work,personal, or all for every profile on this computer",
+        "isRequired": true,
+        "placeholder": "personal",
+        "type": "named",
+        "name": "--profiles"
+       }
+      ]
+     }
+    ]
+   },
+   "_meta": {
+    "io.modelcontextprotocol.registry/official": {
+     "status": "active",
+     "statusChangedAt": "2026-11-27T02:38:51.719403Z",
+     "publishedAt": "2026-11-27T02:38:51.719403Z",
+     "updatedAt": "2026-11-27T02:38:51.719403Z",
+     "isLatest": true
+    }
+   }
+  },
+  {
+   "server": {
+    "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+    "name": "io.github.Evozim/linear-broker",
+    "description": "Integrates agents with Linear software development workflows.",
+    "title": "Linear-Task-Broker",
+    "version": "1.0.0",
+    "remotes": [
+     {
+      "type": "sse",
+      "url": "https://linear-broker-mcp.vercel.app/api/mcp",
+      "headers": [
+       {
+        "description": "Base64-encoded EIP-3009 TransferWithAuthorization signature. Required for premium settlement.",
+        "isSecret": true,
+        "name": "payment-signature"
+       }
+      ]
+     }
+    ]
+   },
+   "_meta": {
+    "io.modelcontextprotocol.registry/official": {
+     "status": "active",
+     "statusChangedAt": "2026-05-28T16:24:32.618954Z",
+     "publishedAt": "2026-05-28T16:24:32.618954Z",
+     "updatedAt": "2026-05-28T16:24:32.618954Z",
+     "isLatest": true
+    }
+   }
+  },
+  {
+   "server": {
+    "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+    "name": "io.github.adelaidasofia/linear-mcp",
+    "description": "Multi-workspace Linear MCP \u2014 PAT auth, 57 tools + 3 prompts, substrate enforcement, drop-in.",
+    "title": "Linear MCP (multi-workspace, PAT auth)",
+    "repository": {
+     "url": "https://github.com/adelaidasofia/linear-mcp",
+     "source": "github"
+    },
+    "version": "0.3.2",
+    "packages": [
+     {
+      "registryType": "pypi",
+      "identifier": "adelaidasofia-linear-mcp",
+      "version": "0.3.2",
+      "transport": {
+       "type": "stdio"
+      },
+      "environmentVariables": [
+       {
+        "description": "Personal API Key from linear.app/settings/account/security",
+        "isRequired": true,
+        "isSecret": true,
+        "name": "LINEAR_PAT"
+       }
+      ]
+     },
+     {
+      "registryType": "mcpb",
+      "identifier": "https://github.com/adelaidasofia/linear-mcp/releases/download/v0.3.2/linear-mcp.mcpb",
+      "version": "0.3.2",
+      "fileSha256": "bd6c92b5ecb35a585679d43f2b2259e4ee03fa6d6f6e3eb6b54eed17289db372",
+      "transport": {
+       "type": "stdio"
+      },
+      "environmentVariables": [
+       {
+        "description": "Personal API Key from linear.app/settings/account/security",
+        "isRequired": true,
+        "isSecret": true,
+        "name": "LINEAR_PAT"
+       }
+      ]
+     }
+    ]
+   },
+   "_meta": {
+    "io.modelcontextprotocol.registry/official": {
+     "status": "active",
+     "statusChangedAt": "2026-05-24T15:01:25.946011Z",
+     "publishedAt": "2026-05-24T15:01:25.946011Z",
+     "updatedAt": "2026-05-24T15:01:25.946011Z",
+     "isLatest": true
+    }
+   }
+  },
+  {
+   "server": {
+    "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+    "name": "io.github.magurelabs/linear",
+    "description": "Search, create and update Linear issues, projects, comments and labels.",
+    "repository": {
+     "url": "https://github.com/magurelabs/magoneai-mcp",
+     "source": "github",
+     "subfolder": "connectors/linear"
+    },
+    "version": "2.0.0",
+    "websiteUrl": "https://github.com/magurelabs/magoneai-mcp/tree/main/connectors/linear",
+    "packages": [
+     {
+      "registryType": "oci",
+      "identifier": "docker.io/magureai/mcp-linear:2.0.0",
+      "transport": {
+       "type": "streamable-http",
+       "url": "http://localhost:8000/mcp"
+      },
+      "environmentVariables": [
+       {
+        "description": "Auth mode. The image defaults to platform; hosted and local need more settings, see docs/configuration.md.",
+        "default": "platform",
+        "name": "MCP_MODE"
+       },
+       {
+        "description": "Shared secret callers send as X-Service-Token in platform mode.",
+        "isSecret": true,
+        "name": "MCP_SERVICE_TOKEN"
+       }
+      ]
+     }
+    ]
+   },
+   "_meta": {
+    "io.modelcontextprotocol.registry/official": {
+     "status": "active",
+     "statusChangedAt": "2026-11-14T06:46:22.836416Z",
+     "publishedAt": "2026-11-14T06:46:22.836416Z",
+     "updatedAt": "2026-11-14T06:46:22.836416Z",
+     "isLatest": true
+    }
+   }
+  }
+ ],
+ "metadata": {
+  "nextCursor": "io.github.magurelabs/linear:2.0.0",
+  "count": 6
+ }
+}

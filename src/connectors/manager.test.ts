@@ -401,6 +401,20 @@ describe("optionsFor", () => {
     expect(t.mgr.optionsFor({ id: "c1", kind: "chat" }, null)).toBeNull();
   });
 
+  test("a chat with a saved selection gets exactly those connected connectors", async () => {
+    const t = await both();
+    t.mgr.update("github", { enabledInChats: false });
+    const ids = (c: object) => Object.keys(t.mgr.optionsFor({ id: "c1", kind: "chat", ...c }, null)?.mcpServers ?? {}).sort();
+    expect(ids({ connectors: ["github"] })).toEqual(["github"]);
+    expect(ids({ connectors: ["gmail", "github"] })).toEqual(["github", "gmail"]);
+    // Not connected, so it can't load. An empty selection loads nothing. null follows the defaults.
+    expect(ids({ connectors: ["gdrive"] })).toEqual([]);
+    expect(ids({ connectors: [] })).toEqual([]);
+    expect(ids({ connectors: null })).toEqual(["gmail"]);
+    // A bot ignores the chat selection.
+    expect(Object.keys(t.mgr.optionsFor({ id: "b1", kind: "bot", connectors: ["gmail"] }, ["github"])!.mcpServers)).toEqual(["github"]);
+  });
+
   test("a bot or run gets its own list, limited to connected connectors, whatever enabledInChats says", async () => {
     const t = await both();
     t.mgr.update("github", { enabledInChats: false });

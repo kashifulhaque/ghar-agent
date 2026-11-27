@@ -158,3 +158,66 @@ describe("connectors", () => {
     expect(store.consumeOAuthState("s4", 0)).not.toBeNull();
   });
 });
+
+describe("conversation deletion", () => {
+  test("removes events, uploads, and approvals, and keeps audit and usage history", () => {
+    const store = setup();
+    store.createConversation({ id: "c2", title: "keep", account: "work", model: "opus" });
+    for (const id of ["c1", "c2"]) {
+      store.appendEvent(id, { kind: "notice", level: "info", text: "a" });
+      store.insertUpload(id, { id: `u-${id}`, name: "n", mime: "text/plain", size: 1, kind: "file", path: "/p" });
+      store.insertApproval({ id: `a-${id}`, conversationId: id, toolUseId: "t", tool: "Bash", input: {}, title: "t", status: "pending", createdAt: "x" });
+      store.audit(id, "Bash", {}, "allowed");
+      store.db.query("INSERT INTO usage (conversation_id, account, model, created_at) VALUES (?, 'work', 'opus', 'x')").run(id);
+    }
+    store.db.query(
+      `INSERT INTO bots (id, name, instructions, account, model, thread_id, folder, created_at, updated_at)
+       VALUES ('b', 'n', '', 'work', 'opus', 't', '/f', 'x', 'x')`,
+    ).run();
+    store.db.query(
+      `INSERT INTO routines (id, bot_id, name, prompt, schedule, last_run_conversation_id, created_at)
+       VALUES ('r', 'b', 'n', 'p', '{}', 'c1', 'x')`,
+    ).run();
+
+    store.deleteConversation("c1");
+
+    const count = (table: string, id: string) =>
+      (store.db.query(`SELECT COUNT(*) AS n FROM ${table} WHERE conversation_id = ?`).get(id) as { n: number }).n;
+    expect(store.getConversation("c1")).toBeNull();
+    expect(count("events", "c1")).toBe(0);
+    expect(count("uploads", "c1")).toBe(0);
+    expect(count("approvals", "c1")).toBe(0);
+    expect(count("audit", "c1")).toBe(1);
+    expect(count("usage", "c1")).toBe(1);
+    expect(store.db.query("SELECT last_run_conversation_id AS v FROM routines WHERE id = 'r'").get()).toEqual({ v: null });
+    // The other conversation is untouched.
+    expect(store.getConversation("c2")).not.toBeNull();
+    for (const table of ["events", "uploads", "approvals"]) expect(count(table, "c2")).toBe(1);
+  });
+});
+
+describe("per-chat tool selection", () => {
+  test("round-trips lists and null, and reads damaged values as null", () => {
+    const store = setup();
+    expect(store.getConversation("c1")).toMatchObject({ mcpServers: null, connectors: null });
+    store.updateConversation("c1", { mcpServers: ["a", "b"], connectors: ["gmail"] });
+    expect(store.getConversation("c1")).toMatchObject({ mcpServers: ["a", "b"], connectors: ["gmail"] });
+    store.updateConversation("c1", { mcpServers: [] });
+    expect(store.getConversation("c1")!.mcpServers).toEqual([]);
+    store.updateConversation("c1", { mcpServers: null, connectors: null });
+    expect(store.getConversation("c1")).toMatchObject({ mcpServers: null, connectors: null });
+    store.db.query("UPDATE conversations SET mcp_servers = 'nope', connectors = '{}' WHERE id = 'c1'").run();
+    expect(store.getConversation("c1")).toMatchObject({ mcpServers: null, connectors: null });
+  });
+
+  test("upgrades an older database and leaves existing chats on the defaults", () => {
+    const db = new Database(":memory:");
+    const before = MIGRATIONS.findIndex((m) => m.includes("ADD COLUMN mcp_servers TEXT;\n  ALTER TABLE conversations ADD COLUMN connectors"));
+    expect(before).toBeGreaterThan(0);
+    for (let i = 0; i < before; i++) db.exec(MIGRATIONS[i]!);
+    db.exec(`PRAGMA user_version = ${before}`);
+    db.query("INSERT INTO conversations (id, title, account, model, created_at, updated_at) VALUES ('old', 't', 'work', 'opus', 'x', 'x')").run();
+    migrate(db);
+    expect(new Store(db).getConversation("old")).toMatchObject({ mcpServers: null, connectors: null });
+  });
+});

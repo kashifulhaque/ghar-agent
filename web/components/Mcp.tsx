@@ -14,10 +14,14 @@ import {
 import { mcpBusy, mcpServers } from "../lib/store.ts";
 import { Collapse } from "./Collapse.tsx";
 import { Icon } from "./Icon.tsx";
+import { McpMarketplace } from "./McpMarketplace.tsx";
 import { Sheet } from "./Sheet.tsx";
 
 /** "new" opens the add sheet, a server ID opens the edit sheet. */
 const mcpForm = signal<string | null>(null);
+
+/** "installed" lists the servers you've added. "browse" is the marketplace. */
+const mcpTab = signal<"installed" | "browse">("installed");
 
 const TRANSPORTS: { value: McpTransport; label: string }[] = [
   { value: "http", label: "Streamable HTTP" },
@@ -52,12 +56,35 @@ export function McpPage() {
             </div>
           </header>
 
-          {list.length === 0 && <p class="quiet">No MCP servers yet.</p>}
-          <div class="conn-list">
-            {list.map((s) => (
-              <McpCard key={s.id} s={s} />
-            ))}
+          <div class="seg mkt-tabs" role="tablist" aria-label="MCP servers">
+            <button type="button" role="tab" aria-selected={mcpTab.value === "installed"} class={mcpTab.value === "installed" ? "on" : ""} onClick={() => (mcpTab.value = "installed")}>
+              Added{list.length > 0 ? ` (${list.length})` : ""}
+            </button>
+            <button type="button" role="tab" aria-selected={mcpTab.value === "browse"} class={mcpTab.value === "browse" ? "on" : ""} onClick={() => (mcpTab.value = "browse")}>
+              Marketplace
+            </button>
           </div>
+
+          {mcpTab.value === "browse" ? (
+            <McpMarketplace />
+          ) : (
+            <>
+              {list.length === 0 && (
+                <p class="quiet">
+                  No MCP servers yet.{" "}
+                  <button type="button" class="link" onClick={() => (mcpTab.value = "browse")}>
+                    Browse the marketplace
+                  </button>{" "}
+                  or add one by hand.
+                </p>
+              )}
+              <div class="conn-list">
+                {list.map((s) => (
+                  <McpCard key={s.id} s={s} />
+                ))}
+              </div>
+            </>
+          )}
         </div>
       </div>
       {mcpForm.value && <McpFormSheet />}

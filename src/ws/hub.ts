@@ -264,6 +264,15 @@ export class Hub implements Publisher {
     this.broadcast({ type: "conversation", conversation });
   }
 
+  conversationDeleted(conversationId: string): void {
+    // Drop the subscriptions first, so no late event reaches a tab that already removed the conversation.
+    for (const ws of this.sockets) {
+      ws.data.subs.delete(conversationId);
+      ws.data.replays.delete(conversationId);
+    }
+    this.broadcast({ type: "conversation_deleted", conversationId });
+  }
+
   accounts(accounts: AccountState[]): void {
     this.broadcast({ type: "accounts", accounts });
   }

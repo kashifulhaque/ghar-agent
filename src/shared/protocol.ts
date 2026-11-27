@@ -63,6 +63,10 @@ export interface Conversation {
   thinkingDisplay: ThinkingDisplay;
   permissionMode: PermissionMode;
   cwd: string; // absolute real path of the folder the agent works in
+  // Per-chat tool selection (chats only). null follows each server's or connector's "enabled in chats"
+  // setting; a list loads exactly those. Bot threads and runs always use the bot's lists.
+  mcpServers: string[] | null;
+  connectors: ConnectorId[] | null;
   kind: ConversationKind;
   botId: string | null; // set for "bot" and "run" conversations
   context: ContextUsage | null; // last snapshot; null before the first turn
@@ -407,6 +411,7 @@ export type ServerMessage =
   // Clear the matching channel's buffer on that event.
   | { type: "delta"; conversationId: string; text: string; channel?: "text" | "thinking" }
   | { type: "conversation"; conversation: Conversation } // created or changed
+  | { type: "conversation_deleted"; conversationId: string } // removed for good; drop it from every list
   | { type: "accounts"; accounts: AccountState[] }
   | { type: "bots"; bots: BotSummary[] } // the whole list, after any bot, routine, or report change
   | { type: "connectors"; state: ConnectorsState } // after any connect, disconnect, or setting change
@@ -428,15 +433,35 @@ export type ServerMessage =
 // GET    /api/conversations              -> Conversation[] (newest first, archived excluded unless ?archived=1)
 // POST   /api/conversations              body: { model?, account?, effort?, thinkingDisplay?, permissionMode?, cwd? } -> Conversation
 //                                        (cwd defaults to the folder the last chat used, or the workspace)
-// PATCH  /api/conversations/:id          body: { title?, pinned?, archived?, cwd? } -> Conversation
+// PATCH  /api/conversations/:id          body: { title?, pinned?, archived?, cwd?, mcpServers?, connectors? } -> Conversation
 //                                        (cwd moves the session's transcript to the new folder; 400 while a turn runs
-//                                        or when the folder isn't allowed)
+//                                        or when the folder isn't allowed. mcpServers and connectors take a list of
+//                                        IDs, or null to follow the defaults; chats only. 400 for a bot thread or
+//                                        run, for an unknown ID, or while a turn runs: "Stop the current turn first".
+//                                        The next turn starts with the new set.)
+// DELETE /api/conversations/:id          -> { ok: true } (permanent. Stops a running turn, then removes the events,
+//                                        uploads, and SDK transcript. 400 for a bot's main thread; chats and runs
+//                                        can go. Broadcasts conversation_deleted)
 // GET    /api/folders?path=<abs>         -> FolderListing (subfolders only; 400 when the folder isn't allowed.
 //                                        Without path, lists the folder the last chat used, or the workspace;
 //                                        ?start=workspace lists the workspace instead)
+// GET    /api/browse?path=<abs>          -> BrowseListing (files and folders; 403 for secrets, the server's own
+//                                        folders, and paths outside home and the workspace; 404 when missing.
+//                                        Without path, lists the folder the last chat used, or home)
+// GET    /api/browse/file?path=<abs>[&download=1] -> the file. Inline types open in the tab; HTML and SVG
+//                                        carry a CSP sandbox. download=1 sends Content-Disposition: attachment
+// POST   /api/browse/upload?path=<dir>[&overwrite=1] multipart form, field "file" (max 25 MB) -> BrowseEntry
+//                                        (409 when the name exists and overwrite isn't set)
+// POST   /api/browse/mkdir               body: { path } -> BrowseEntry (the new folder; 409 when it exists)
+// POST   /api/browse/rename              body: { path, name } -> BrowseEntry (name stays in the same folder)
+// DELETE /api/browse?path=<abs>[&recursive=1] -> { ok: true } (a file, a link, or a folder; a non-empty folder
+//                                        needs recursive=1 and gets a 409 without it)
 // GET    /api/conversations/:id/events   ?after=<seq>&limit=<n> -> StoredEvent[]
 // GET    /api/approvals                  -> Approval[] (pending only)
 // GET    /api/accounts                   -> AccountState[]
+// POST   /api/accounts/refresh           -> AccountState[] (reads the 5-hour and weekly usage of each logged-in
+//                                        account without a turn; at most once per 2 minutes per account, and a
+//                                        failed or throttled refresh returns the stored state)
 // GET    /api/models?account=<a>         -> ModelOption[]
 // POST   /api/uploads?conversationId=<id> multipart form, field "file" (max 25 MB) -> Attachment
 // GET    /api/uploads/:id                -> the file (for image previews and downloads)
@@ -473,6 +498,9 @@ export type ServerMessage =
 //                                         /api/connectors/oauth/callback to /?view=mcp&connected=<id>
 //                                         or /?view=mcp&connectError=<message>)
 // PUT    /api/mcp-servers/:id/tools/:tool  body: { autoApprove: boolean } -> McpServer
+// GET    /api/mcp-marketplace?q=&category=&cursor=
+//                                         -> MarketplaceResult (curated matches first, then the official registry;
+//                                            `category` limits to curated entries; `cursor` pages the registry only)
 // GET    /api/terminals                  -> TerminalSession[]
 // POST   /api/terminals                  body: { cwd?, cols, rows } -> TerminalSession (starts a login shell)
 // PATCH  /api/terminals/:id              body: { title } -> TerminalSession
@@ -481,6 +509,8 @@ export type ServerMessage =
 // GET    /api/push/key                   -> { publicKey: string | null } (VAPID; null if push is off)
 // POST   /api/push/subscribe             body: PushSubscriptionJSON -> { ok: true }
 // POST   /api/push/unsubscribe           body: { endpoint } -> { ok: true }
+// GET    /api/home                       -> HomeStats (counts, activity, recent chats and reports, upcoming
+//                                         routines, quota windows, and server info for the homepage)
 // GET    /healthz                        -> Health (no auth; no personal data)
 //
 // Web Push: the server sends a notification for an approval_request, and for a
@@ -552,6 +582,152 @@ export interface Health {
 
 // ---- File browser (owner: files agent) ----
 
+// One file or folder in a browse listing.
+export interface BrowseEntry {
+  name: string;
+  path: string; // absolute, inside the listed folder (a link keeps its own path)
+  isDir: boolean;
+  size: number; // bytes; 0 for folders
+  modifiedAt: string; // ISO 8601
+  hidden: boolean; // the name starts with "."
+  isLink: boolean; // a symbolic link whose target can be browsed
+}
+
+export interface BrowseListing {
+  path: string; // absolute real path
+  name: string;
+  parent: string | null; // null when the parent can't be browsed
+  entries: BrowseEntry[]; // folders first, then files, each by name; at most 2000
+  total: number; // entries before the cap
+  truncated: boolean;
+  shortcuts: { label: string; path: string }[]; // Home and Workspace
+}
+
 // ---- MCP marketplace (owner: marketplace agent) ----
 
+export type MarketplaceSource = "curated" | "registry";
+
+// Where a value goes when you add the server: an environment variable, a request header, or a command-line argument.
+export type MarketplaceFieldKind = "env" | "header" | "arg";
+
+export interface MarketplaceField {
+  kind: MarketplaceFieldKind;
+  key: string; // the variable or header name; for "arg", an ID used in the "{arg:<key>}" placeholder
+  label: string;
+  help: string;
+  secret: boolean;
+  required: boolean;
+  default?: string;
+  prefix?: string; // text added before the value, for example "Bearer "
+  suffix?: string;
+  flag?: string; // "arg": the flag that goes before the value, for example "--db-path"
+}
+
+// What to pre-fill in the add form. An "{arg:<key>}" item in `args` stands for the value of that "arg" field.
+export interface MarketplaceTemplate {
+  transport: McpTransport;
+  url?: string;
+  command?: string;
+  args?: string[];
+  auth: McpAuth;
+  headers?: Record<string, string>; // fixed headers that need no input
+}
+
+export interface MarketplaceEntry {
+  id: string; // curated: a short slug. registry: the registry name, for example "io.github.upstash/context7"
+  source: MarketplaceSource;
+  name: string;
+  slug: string; // suggested server name
+  publisher: string;
+  description: string;
+  category: string;
+  homepage: string | null; // https only
+  template: MarketplaceTemplate;
+  fields: MarketplaceField[];
+  available: boolean; // false: this server can't run it, or the entry can't be mapped
+  unavailableHint: string | null;
+  // Set when the entry runs through a different runner than the template names, for example "bunx" for "npx".
+  runnerNote: string | null;
+}
+
+export interface MarketplaceResult {
+  entries: MarketplaceEntry[];
+  nextCursor: string | null; // for the registry results
+  registryError: string | null; // the registry didn't answer; curated results still come back
+}
+
 // ---- Homepage and usage (owner: homepage agent) ----
+
+// Totals for one span of time, from the usage table. A turn is one finished turn_result.
+export interface HomeActivity {
+  turns: number;
+  costUsd: number; // estimated
+  inputTokens: number;
+  outputTokens: number;
+}
+
+export interface HomeDay {
+  date: string; // YYYY-MM-DD in the server's time zone
+  turns: number;
+  costUsd: number;
+}
+
+export interface HomeChat {
+  id: string;
+  title: string;
+  state: ConversationState;
+  account: Account;
+  pinned: boolean;
+  updatedAt: string; // ISO 8601
+}
+
+export interface HomeReport {
+  id: string;
+  botId: string;
+  botName: string;
+  conversationId: string;
+  title: string;
+  level: BotReport["level"];
+  createdAt: string;
+}
+
+export interface HomeRoutine {
+  routineId: string;
+  routineName: string;
+  botId: string;
+  botName: string;
+  nextRunAt: string; // ISO 8601
+}
+
+// What GET /api/home returns: everything the homepage shows, in one request.
+export interface HomeStats {
+  generatedAt: string; // ISO 8601
+  counts: {
+    chats: { active: number; archived: number };
+    bots: { total: number; paused: number };
+    routines: { enabled: number; total: number }; // of active bots
+    connectors: number; // connected
+    mcpServers: { total: number; working: number };
+  };
+  activity: {
+    today: HomeActivity; // since midnight in the server's time zone
+    last7Days: HomeActivity; // today and the six days before
+    last30Days: HomeActivity;
+    daily: HomeDay[]; // the last 14 days, oldest first, with zeros for quiet days
+  };
+  recentChats: HomeChat[]; // at most 5, newest first, archived excluded
+  recentReports: HomeReport[]; // at most 5, newest first
+  upcomingRoutines: HomeRoutine[]; // at most 5, soonest first; enabled routines of unpaused bots
+  pendingApprovals: number;
+  runningTurns: number; // conversations in the "running" or "waiting_approval" state
+  liveQueries: number;
+  maxLiveQueries: number;
+  accounts: AccountState[]; // as of the last rate_limit_event each account saw
+  server: {
+    version: string;
+    uptimeSeconds: number;
+    workspaceDir: string;
+    timeZone: string;
+    disk: { freeBytes: number; totalBytes: number } | null; // of the workspace's file system
+  };
+}

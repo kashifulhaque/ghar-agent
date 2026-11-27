@@ -25,6 +25,7 @@ import {
   conversations,
   createBot,
   deleteBot,
+  deleteConversation,
   deleteRoutine,
   loadBotMemory,
   loadModels,
@@ -48,6 +49,8 @@ import { Sheet } from "./Sheet.tsx";
 
 /** null: closed. "new": the create form. Otherwise the ID of the bot being edited. */
 export const botForm = signal<string | null>(null);
+/** Set with `botForm` to scroll the form to its tool pickers, which sit below the fold on a phone. */
+const botFormFocus = signal<"tools" | null>(null);
 
 const fmtWhen = (iso: string) => {
   const d = new Date(iso);
@@ -263,6 +266,8 @@ export function BotPage({ bot }: { bot: BotSummary }) {
                 )}
               </section>
 
+              <BotTools bot={bot} />
+
               <section class="bot-sec" aria-labelledby="where-h">
                 <h3 class="eyebrow" id="where-h">
                   Folders
@@ -306,6 +311,41 @@ export function BotPage({ bot }: { bot: BotSummary }) {
         </div>
       </div>
     </div>
+  );
+}
+
+/** The connectors and MCP servers a bot loads, with one tap to change them. */
+function BotTools({ bot }: { bot: BotSummary }) {
+  const conns = connectorsState.value.connectors.filter((c) => bot.connectors.includes(c.id));
+  const servers = mcpServers.value.filter((s) => bot.mcpServers.includes(s.id));
+  const loads = conns.filter((c) => c.status === "connected").length + servers.filter((s) => s.enabled && s.status !== "error" && s.status !== "needs_auth").length;
+  const total = conns.length + servers.length;
+  const names = [...conns.map((c) => c.name), ...servers.map((s) => s.label)];
+  return (
+    <section class="bot-sec" aria-labelledby="tools-h">
+      <div class="bot-sec-head">
+        <h3 class="eyebrow" id="tools-h">
+          Tools
+        </h3>
+        <button
+          type="button"
+          class="link"
+          onClick={() => {
+            botFormFocus.value = "tools";
+            botForm.value = bot.id;
+          }}
+        >
+          Change tools
+        </button>
+      </div>
+      {total === 0 ? (
+        <p class="quiet">No connectors or MCP servers. {bot.name} uses only Claude's built-in tools, which keeps its context small.</p>
+      ) : (
+        <p class="quiet">
+          {names.join(", ")}. {loads === total ? "All load." : `${loads} of ${total} load; the rest are off or need attention.`}
+        </p>
+      )}
+    </section>
   );
 }
 
@@ -496,6 +536,8 @@ function RoutineForm({ botId, routine, onDone }: { botId: string; routine?: Rout
 
 function RunList({ bot }: { bot: BotSummary }) {
   const ids = botRuns.value[bot.id];
+  const [confirming, setConfirming] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState(false);
   const all = conversations.value;
   const runs = (ids ?? []).map((id) => all.find((c) => c.id === id)).filter(Boolean) as Conversation[];
   if (!ids) return <p class="quiet">Loading runs.</p>;
@@ -528,7 +570,38 @@ function RunList({ bot }: { bot: BotSummary }) {
                 {c.context && <span>{Math.round(c.context.percentage)}% context</span>}
               </span>
             </button>
+            <button
+              type="button"
+              class="link danger-text"
+              aria-label={`Delete ${c.title}`}
+              aria-expanded={confirming === c.id}
+              onClick={() => setConfirming(confirming === c.id ? null : c.id)}
+            >
+              Delete
+            </button>
           </div>
+          {confirming === c.id && (
+            <div class="crow-confirm" role="alertdialog" aria-label={`Delete ${c.title}`}>
+              <p>Delete permanently? This can&rsquo;t be undone.</p>
+              <button
+                type="button"
+                class="btn danger small"
+                disabled={deleting}
+                autoFocus
+                onClick={async () => {
+                  setDeleting(true);
+                  const ok = await deleteConversation(c.id);
+                  setDeleting(false);
+                  if (ok) setConfirming(null);
+                }}
+              >
+                {deleting ? "Deleting" : "Delete"}
+              </button>
+              <button type="button" class="btn small" disabled={deleting} onClick={() => setConfirming(null)}>
+                Cancel
+              </button>
+            </div>
+          )}
         </li>
       ))}
     </ul>
@@ -590,6 +663,13 @@ export function BotFormSheet() {
     void loadModels(account);
   }, [account]);
   const close = () => (botForm.value = null);
+  // Opened from "Change tools": bring the pickers into view once the sheet has slid in.
+  useEffect(() => {
+    if (botFormFocus.value !== "tools") return;
+    botFormFocus.value = null;
+    const t = window.setTimeout(() => document.getElementById("bf-conn-l")?.scrollIntoView({ block: "start", behavior: "smooth" }), 250);
+    return () => window.clearTimeout(t);
+  }, []);
 
   const submit = async (e: Event) => {
     e.preventDefault();

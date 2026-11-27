@@ -28,7 +28,7 @@ for the design, decisions, and spike results.
 
 ## Check your work
 
-- `bunx tsc --noEmit -p .` and `bun test` (376 tests) on the Mac.
+- `bunx tsc --noEmit -p .` and `bun test` (503 tests) on the Mac.
 - Live checks run on `bazzite` against a no-auth dev instance; see README
   "Update the Agent SDK". `spikes/e2e.ts`, `spikes/e2e-rich.ts`, and
   `spikes/deny.ts` use both Claude accounts and cost a few cents.
@@ -94,6 +94,27 @@ for the design, decisions, and spike results.
 - Project settings in the chosen folder (`.claude/settings.json`, including
   hooks and allow rules) load too. The deny rules still win. Not verified
   live: resuming a copied transcript from another folder on `bazzite`.
+
+## Homepage, files, marketplace, deletion, and usage (added 2026-11-27)
+
+- The app always starts on the homepage (`web/components/Home.tsx`,
+  `GET /api/home` from `src/home.ts`); it no longer reopens the last chat.
+  The composer under it starts a new chat.
+- File browser: `src/browse.ts` (`/api/browse*`), UI `web/components/Files.tsx`.
+  Paths resolve with realpath before the deny rules; secrets, `data/`, the
+  repo, and `~/.claude*` are refused. Writes also refuse shell profiles and
+  `~/.config/systemd`.
+- MCP marketplace: curated `src/mcp/catalog.ts` plus the official registry
+  through `src/mcp/registry.ts` (`GET /api/mcp-marketplace`). Local entries
+  need `npx`/`uvx` on the service's PATH.
+- `DELETE /api/conversations/:id` deletes chats and runs (not a bot's main
+  thread), their uploads, and their transcripts in both accounts.
+- `Conversation.mcpServers` / `connectors` (null = defaults) pick the tools a
+  chat loads; changing them closes the idle query.
+- `POST /api/accounts/refresh` reads quota through the SDK's experimental
+  `usage_EXPERIMENTAL_...` call on an idle or short-lived query, with no
+  prompt. Check with `bun spikes/usage.ts personal` on `bazzite`.
+- Not verified live: all of the above on `bazzite` and the iPhone.
 
 ## Gotchas found the hard way
 

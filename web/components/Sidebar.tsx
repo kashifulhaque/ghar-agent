@@ -7,6 +7,7 @@ import {
   bots,
   connectorsView,
   conversations,
+  deleteConversation,
   filesView,
   mcpView,
   nav,
@@ -56,6 +57,8 @@ function ChatList() {
   const [q, setQ] = useState("");
   const [menu, setMenu] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
+  const [confirming, setConfirming] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState(false);
   const all = conversations.value;
   const arch = showArchived.value;
 
@@ -144,13 +147,37 @@ function ChatList() {
             class="iconbtn"
             aria-label={`Actions for ${c.title || "Untitled"}`}
             aria-expanded={menu === c.id}
-            onClick={() => setMenu(menu === c.id ? null : c.id)}
+            onClick={() => (setConfirming(null), setMenu(menu === c.id ? null : c.id))}
           >
             <Icon name="more" />
           </button>
         </div>
       )}
-      {menu === c.id && renaming !== c.id && (
+      {menu === c.id && renaming !== c.id && confirming === c.id && (
+        <div class="crow-confirm" role="alertdialog" aria-label={`Delete ${c.title || "Untitled"}`}>
+          <p>Delete permanently? This can&rsquo;t be undone.</p>
+          <button
+            type="button"
+            class="btn danger small"
+            disabled={deleting}
+            autoFocus
+            onClick={async () => {
+              setDeleting(true);
+              const ok = await deleteConversation(c.id);
+              setDeleting(false);
+              if (!ok) return;
+              setConfirming(null);
+              setMenu(null);
+            }}
+          >
+            {deleting ? "Deleting" : "Delete"}
+          </button>
+          <button type="button" class="btn small" disabled={deleting} onClick={() => setConfirming(null)}>
+            Cancel
+          </button>
+        </div>
+      )}
+      {menu === c.id && renaming !== c.id && confirming !== c.id && (
         <div class="crow-actions">
           <button type="button" class="link" onClick={() => (void patchConversation(c.id, { pinned: !c.pinned }), setMenu(null))}>
             {c.pinned ? "Unpin" : "Pin"}
@@ -160,6 +187,9 @@ function ChatList() {
           </button>
           <button type="button" class="link" onClick={() => (void patchConversation(c.id, { archived: !c.archived }), setMenu(null))}>
             {c.archived ? "Restore" : "Archive"}
+          </button>
+          <button type="button" class="link danger-text" onClick={() => setConfirming(c.id)}>
+            Delete
           </button>
         </div>
       )}

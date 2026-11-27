@@ -7,6 +7,8 @@ export interface Publisher {
   event(conversationId: string, stored: StoredEvent): void;
   delta(conversationId: string, text: string, channel?: "text" | "thinking"): void;
   conversation(conversation: Conversation): void;
+  /** Optional so test fakes that ignore deletion keep working. */
+  conversationDeleted?(conversationId: string): void;
   accounts(accounts: AccountState[]): void;
   bots(bots: BotSummary[]): void;
   /** Optional so test fakes that ignore connectors keep working. */
@@ -34,6 +36,9 @@ export class Bus implements Publisher {
   conversation(conversation: Conversation): void {
     for (const l of this.listeners) l.conversation(conversation);
   }
+  conversationDeleted(conversationId: string): void {
+    for (const l of this.listeners) l.conversationDeleted?.(conversationId);
+  }
   accounts(accounts: AccountState[]): void {
     for (const l of this.listeners) l.accounts(accounts);
   }
@@ -56,8 +61,8 @@ export class Bus implements Publisher {
 
 /** Strips internal fields so a conversation matches the protocol type. */
 export function toProtocolConversation<T extends Conversation>(c: T): Conversation {
-  const { id, title, account, model, effort, thinkingDisplay, permissionMode, cwd, kind, botId, context, state, live, pinned, archived, lastSeq, costUsd, createdAt, updatedAt } = c;
-  return { id, title, account, model, effort, thinkingDisplay, permissionMode, cwd, kind, botId, context, state, live, pinned, archived, lastSeq, costUsd, createdAt, updatedAt };
+  const { id, title, account, model, effort, thinkingDisplay, permissionMode, cwd, mcpServers, connectors, kind, botId, context, state, live, pinned, archived, lastSeq, costUsd, createdAt, updatedAt } = c;
+  return { id, title, account, model, effort, thinkingDisplay, permissionMode, cwd, mcpServers, connectors, kind, botId, context, state, live, pinned, archived, lastSeq, costUsd, createdAt, updatedAt };
 }
 
 export type { ServerMessage };

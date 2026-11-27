@@ -760,12 +760,22 @@ export class McpManager {
   // ---- Queries ----
 
   /**
-   * The servers a conversation gets. A chat gets every enabled server that is on for chats. A bot or run
-   * gets its own list. Servers whose last check failed or needs sign-in don't load. Returns null when none load.
+   * The servers a conversation gets. A chat with a saved selection (`mcpServers` isn't null) gets those
+   * servers. Any other chat gets every enabled server that is on for chats. A bot or run gets its own list.
+   * Servers whose last check failed or needs sign-in don't load. Returns null when none load.
    */
-  optionsFor(conv: Pick<ConversationInternals, "id" | "kind">, botServers: string[] | null): McpOptions | null {
+  optionsFor(
+    conv: Pick<ConversationInternals, "id" | "kind"> & Partial<Pick<ConversationInternals, "mcpServers">>,
+    botServers: string[] | null,
+  ): McpOptions | null {
     const usable = this.store.listMcpServers().filter((r) => r.enabled && r.status !== "error" && r.status !== "needs_auth");
-    const picked = conv.kind === "chat" ? usable.filter((r) => r.enabledInChats) : usable.filter((r) => (botServers ?? []).includes(r.id));
+    const chosen = conv.kind === "chat" ? (conv.mcpServers ?? null) : null;
+    const picked =
+      conv.kind === "chat"
+        ? chosen
+          ? usable.filter((r) => chosen.includes(r.id))
+          : usable.filter((r) => r.enabledInChats)
+        : usable.filter((r) => (botServers ?? []).includes(r.id));
     const mcpServers: Record<string, McpServerConfig> = {};
     const allowedTools: string[] = [];
     const loaded: McpServerRow[] = [];

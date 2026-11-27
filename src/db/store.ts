@@ -41,6 +41,8 @@ interface ConversationRow {
   thinking_display: string;
   permission_mode: string;
   cwd: string | null;
+  mcp_servers: string | null;
+  connectors: string | null;
   kind: string;
   bot_id: string | null;
   context: string | null;
@@ -68,6 +70,8 @@ export interface ConversationPatch {
   thinkingDisplay?: ThinkingDisplay;
   permissionMode?: PermissionMode;
   cwd?: string;
+  mcpServers?: string[] | null;
+  connectors?: ConnectorId[] | null;
   context?: ContextUsage | null;
 }
 
@@ -168,6 +172,17 @@ export interface AccountRecord {
 }
 
 const nowIso = () => new Date().toISOString();
+
+/** Reads a JSON list column. NULL, or anything that isn't a list, reads as null. */
+function parseList<T>(raw: string | null): T[] | null {
+  if (raw === null) return null;
+  try {
+    const value: unknown = JSON.parse(raw);
+    return Array.isArray(value) ? (value as T[]) : null;
+  } catch {
+    return null;
+  }
+}
 
 function parseJsonArray(raw: unknown): unknown[] {
   try {
@@ -303,12 +318,27 @@ export class Store {
     if (patch.thinkingDisplay !== undefined) add("thinking_display", patch.thinkingDisplay);
     if (patch.permissionMode !== undefined) add("permission_mode", patch.permissionMode);
     if (patch.cwd !== undefined) add("cwd", patch.cwd);
+    if (patch.mcpServers !== undefined) add("mcp_servers", patch.mcpServers === null ? null : JSON.stringify(patch.mcpServers));
+    if (patch.connectors !== undefined) add("connectors", patch.connectors === null ? null : JSON.stringify(patch.connectors));
     if (patch.context !== undefined) add("context", patch.context === null ? null : JSON.stringify(patch.context));
     if (touch) add("updated_at", nowIso());
     if (sets.length > 0) {
       this.db.query(`UPDATE conversations SET ${sets.join(", ")} WHERE id = ?`).run(...values, id);
     }
     return this.requireConversation(id);
+  }
+
+  /**
+   * Removes a conversation for good. Its events and uploads go with it (cascade). Approvals go too, because
+   * they hold tool input. The audit log and the usage history stay, and routines and reports that pointed
+   * at it keep working without the link.
+   */
+  deleteConversation(id: string): void {
+    this.db.transaction(() => {
+      this.db.query("DELETE FROM approvals WHERE conversation_id = ?").run(id);
+      this.db.query("UPDATE routines SET last_run_conversation_id = NULL WHERE last_run_conversation_id = ?").run(id);
+      this.db.query("DELETE FROM conversations WHERE id = ?").run(id);
+    })();
   }
 
   /** Marks conversations that were mid-turn when the server stopped as idle. */
@@ -326,6 +356,8 @@ export class Store {
       thinkingDisplay: row.thinking_display as ThinkingDisplay,
       permissionMode: (row.permission_mode as PermissionMode) ?? "default",
       cwd: row.cwd ?? this.defaultCwd,
+      mcpServers: parseList<string>(row.mcp_servers),
+      connectors: parseList<ConnectorId>(row.connectors),
       kind: (row.kind as ConversationKind) ?? "chat",
       botId: row.bot_id ?? null,
       context: row.context ? (JSON.parse(row.context) as ContextUsage) : null,

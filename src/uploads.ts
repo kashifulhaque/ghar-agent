@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join, sep } from "node:path";
 import { UserError } from "./errors.ts";
 import type { Config } from "./config.ts";
@@ -78,6 +78,13 @@ export class UploadService {
     const attachment: Attachment = { id, name: file.name.slice(0, 200) || name, mime, size: bytes.length, kind, path };
     this.store.insertUpload(conversationId, attachment);
     return attachment;
+  }
+
+  /** Deletes a conversation's uploaded files from disk. The upload rows go with the conversation. */
+  removeFiles(conversationId: string): void {
+    // The ID names the folder, so refuse anything that isn't a plain name.
+    if (!/^[A-Za-z0-9-]{1,100}$/.test(conversationId)) return;
+    rmSync(join(this.root, conversationId), { recursive: true, force: true });
   }
 
   /** Returns the upload when it exists and its file is inside the uploads folder. */

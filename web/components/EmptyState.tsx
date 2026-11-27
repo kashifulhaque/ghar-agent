@@ -8,9 +8,9 @@ const PROMPTS = [
 ];
 
 /** A small ink drawing: a ring that closes, a dot that settles. Draws once. */
-function Mark() {
+export function Mark({ size = 96 }: { size?: number }) {
   return (
-    <svg class="mark" viewBox="0 0 120 120" width="96" height="96" aria-hidden="true" focusable="false">
+    <svg class="mark" viewBox="0 0 120 120" width={size} height={size} aria-hidden="true" focusable="false">
       <circle class="mark-ring r3" cx="60" cy="60" r="54" pathLength="1" />
       <circle class="mark-ring r2" cx="60" cy="60" r="40" pathLength="1" />
       <circle class="mark-ring r1" cx="60" cy="60" r="26" pathLength="1" />

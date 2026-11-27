@@ -384,3 +384,72 @@ describe("working folders", () => {
     expect(await moved.json()).toMatchObject({ cwd: join(home, "projects") });
   });
 });
+
+describe("conversation deletion and tool selection", () => {
+  const appPromise = start({ DEV_NO_AUTH: "1", HOST: "127.0.0.1" });
+  afterAll(async () => (await appPromise).stop());
+  const call = async (path: string, init: { method?: string; body?: unknown; origin?: string } = {}) => {
+    const app = await appPromise;
+    return fetch(`http://127.0.0.1:${app.server.port}${path}`, {
+      method: init.method ?? "GET",
+      headers: { origin: init.origin ?? ORIGIN, "content-type": "application/json" },
+      ...(init.body !== undefined && { body: JSON.stringify(init.body) }),
+    });
+  };
+  const make = async () => ((await (await call("/api/conversations", { method: "POST", body: {} })).json()) as { id: string }).id;
+
+  test("DELETE removes the chat and broadcasts conversation_deleted", async () => {
+    const app = await appPromise;
+    const id = await make();
+    const other = await make();
+    const c = connect(`ws://127.0.0.1:${app.server.port}/ws`, ORIGIN);
+    expect(await c.opened).toBe(true);
+    await until(() => c.messages.some((m) => m.type === "ready"));
+
+    const res = await call(`/api/conversations/${id}`, { method: "DELETE" });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true });
+    await until(() => c.messages.some((m) => m.type === "conversation_deleted"));
+    expect(c.messages.find((m) => m.type === "conversation_deleted")).toEqual({ type: "conversation_deleted", conversationId: id });
+    c.ws.close();
+
+    expect((await call(`/api/conversations/${id}/events`)).status).toBe(404);
+    const list = (await (await call("/api/conversations")).json()) as { id: string }[];
+    expect(list.some((x) => x.id === id)).toBe(false);
+    expect(list.some((x) => x.id === other)).toBe(true);
+  });
+
+  test("DELETE checks the origin, refuses a bot's main thread, and rejects an unknown ID", async () => {
+    const id = await make();
+    expect((await call(`/api/conversations/${id}`, { method: "DELETE", origin: "http://evil.example" })).status).toBe(403);
+    expect((await call(`/api/conversations/${id}/events`)).status).toBe(200);
+    expect((await call("/api/conversations/nope", { method: "DELETE" })).status).toBe(400);
+
+    const bot = (await (await call("/api/bots", { method: "POST", body: { name: "Dev", instructions: "" } })).json()) as { threadId: string };
+    const refused = await call(`/api/conversations/${bot.threadId}`, { method: "DELETE" });
+    expect(refused.status).toBe(400);
+    expect(((await refused.json()) as { error: string }).error).toMatch(/main thread/);
+  });
+
+  test("PATCH saves a tool selection and null resets it", async () => {
+    const id = await make();
+    const set = await call(`/api/conversations/${id}`, { method: "PATCH", body: { mcpServers: [], connectors: ["gmail", "github"] } });
+    expect(await set.json()).toMatchObject({ mcpServers: [], connectors: ["gmail", "github"] });
+    const reset = await call(`/api/conversations/${id}`, { method: "PATCH", body: { mcpServers: null, connectors: null } });
+    expect(await reset.json()).toMatchObject({ mcpServers: null, connectors: null });
+  });
+
+  test("PATCH rejects a bad tool selection", async () => {
+    const id = await make();
+    const patch = (body: unknown) => call(`/api/conversations/${id}`, { method: "PATCH", body });
+    expect((await patch({ connectors: ["slack"] })).status).toBe(400);
+    expect((await patch({ mcpServers: "all" })).status).toBe(400);
+    expect((await patch({ mcpServers: [1] })).status).toBe(400);
+    expect((await patch({ mcpServers: ["no-such-server"] })).status).toBe(400);
+    const bot = (await (await call("/api/bots", { method: "POST", body: { name: "Dev2", instructions: "" } })).json()) as { threadId: string };
+    const res = await call(`/api/conversations/${bot.threadId}`, { method: "PATCH", body: { connectors: ["gmail"] } });
+    expect(res.status).toBe(400);
+    const after = (await (await call("/api/conversations")).json()) as { id: string; mcpServers: unknown; connectors: unknown }[];
+    expect(after.find((x) => x.id === id)).toMatchObject({ mcpServers: null, connectors: null });
+  });
+});

@@ -5,6 +5,7 @@ import { terminalEnabled, terminalList } from "../lib/terminal.ts";
 import { Icon } from "./Icon.tsx";
 import { bumpTheme } from "../lib/theme.ts";
 import { Sheet } from "./Sheet.tsx";
+import { UsageSection } from "./UsageMeter.tsx";
 
 type Theme = "auto" | "light" | "dark";
 
@@ -96,6 +97,8 @@ export function Settings() {
 
   return (
     <Sheet title="Settings" onClose={() => (settingsOpen.value = false)}>
+      <UsageSection />
+
       <section class="set">
         <p class="eyebrow">Notifications</p>
         <div class="set-row">

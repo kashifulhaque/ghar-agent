@@ -22,6 +22,10 @@ class Recorder implements Publisher {
   accountLists: AccountState[][] = [];
   botLists: BotSummary[][] = [];
   errors: string[] = [];
+  deleted: string[] = [];
+  conversationDeleted(id: string) {
+    this.deleted.push(id);
+  }
   event(_id: string, s: StoredEvent) {
     this.events.push(s);
   }
@@ -942,5 +946,196 @@ describe("working folder", () => {
     t.sessions.switchAccount(conv.id, "work");
     expect(existsSync(transcriptPath(t.cfg.workConfigDir, app, "sess-1"))).toBe(true);
     t.sessions.shutdown();
+  });
+});
+
+describe("deleting a conversation", () => {
+  const put = (path: string, text = "x") => {
+    mkdirSync(join(path, ".."), { recursive: true });
+    writeFileSync(path, text);
+  };
+
+  test("removes the rows, uploaded files, and transcripts of both accounts", async () => {
+    const t = setup(() => fullTurn(0));
+    const conv = t.sessions.createConversation({});
+    const upload = await t.sessions.uploads.save(conv.id, new File(["hello"], "notes.txt", { type: "text/plain" }));
+    t.sessions.send(conv.id, "x", [upload.id]);
+    await until(() => t.bus.kinds().includes("turn_result"));
+    const other = t.sessions.createConversation({});
+
+    // The transcript sits in the workspace folder of both accounts, and in a folder the chat used before.
+    const mine = [
+      transcriptPath(t.cfg.personalConfigDir, t.cfg.workspaceDir, "sess-1"),
+      transcriptPath(t.cfg.workConfigDir, t.cfg.workspaceDir, "sess-1"),
+      join(t.cfg.personalConfigDir, "projects", "-var-home-old-folder", "sess-1.jsonl"),
+      join(t.cfg.personalConfigDir, "projects", "-var-home-old-folder", "sess-1", "subagents", "a.jsonl"),
+    ];
+    const keep = join(t.cfg.personalConfigDir, "projects", "-var-home-old-folder", "sess-2.jsonl");
+    for (const path of mine) put(path);
+    put(keep);
+
+    t.sessions.deleteConversation(conv.id);
+
+    expect(t.store.getConversation(conv.id)).toBeNull();
+    expect(t.store.listEvents(conv.id, 0)).toEqual([]);
+    expect(t.store.getUpload(upload.id)).toBeNull();
+    expect(existsSync(upload.path)).toBe(false);
+    expect(existsSync(join(t.sessions.uploads.root, conv.id))).toBe(false);
+    for (const path of mine) expect(existsSync(path)).toBe(false);
+    expect(existsSync(keep)).toBe(true);
+    expect(t.sessions.liveCount()).toBe(0);
+    expect(t.bus.deleted).toEqual([conv.id]);
+    expect(t.store.getConversation(other.id)).not.toBeNull();
+    t.sessions.shutdown();
+  });
+
+  test("a conversation with no files or session deletes without error", () => {
+    const t = setup(() => fullTurn(0));
+    const conv = t.sessions.createConversation({});
+    t.sessions.deleteConversation(conv.id);
+    expect(t.store.getConversation(conv.id)).toBeNull();
+    expect(() => t.sessions.deleteConversation(conv.id)).toThrow(UserError);
+  });
+
+  test("stops a running turn, expires its approval, and closes the query", async () => {
+    const t = setup(() => "hang");
+    const conv = t.sessions.createConversation({});
+    t.sessions.send(conv.id, "x");
+    const decision = t.sessions.broker.request(conv.id, "Bash", { command: "ls" });
+    expect(t.store.listPendingApprovals()).toHaveLength(1);
+
+    t.sessions.deleteConversation(conv.id);
+
+    expect(t.calls.interrupted).toBe(1);
+    expect(t.calls.closed).toBe(1);
+    expect(await decision).toMatchObject({ behavior: "deny" });
+    expect(t.store.listPendingApprovals()).toEqual([]);
+    expect(t.store.getConversation(conv.id)).toBeNull();
+    expect(t.sessions.liveCount()).toBe(0);
+    // Nothing from the stopped query lands on the deleted conversation.
+    await Bun.sleep(20);
+    expect(t.bus.errors).toEqual([]);
+  });
+
+  test("a bot's main thread can't be deleted, but a run can", () => {
+    const t = setup(() => fullTurn(0));
+    const thread = t.sessions.createConversation({ kind: "bot", botId: "b1", title: "Bot" });
+    const run = t.sessions.createConversation({ kind: "run", botId: "b1", title: "Run" });
+    expect(() => t.sessions.deleteConversation(thread.id)).toThrow(/main thread/);
+    expect(t.store.getConversation(thread.id)).not.toBeNull();
+    t.sessions.deleteConversation(run.id);
+    expect(t.store.getConversation(run.id)).toBeNull();
+    expect(t.bus.deleted).toEqual([run.id]);
+  });
+
+  test("an archived chat can be deleted", () => {
+    const t = setup(() => fullTurn(0));
+    const conv = t.sessions.createConversation({});
+    t.sessions.patchConversation(conv.id, { archived: true });
+    t.sessions.deleteConversation(conv.id);
+    expect(t.sessions.list(true)).toEqual([]);
+  });
+});
+
+describe("per-chat tool selection", () => {
+  const server = (t: ReturnType<typeof setup>, id: string) =>
+    t.store.insertMcpServer({
+      id,
+      name: id,
+      label: id,
+      transport: "stdio",
+      url: null,
+      command: "x",
+      args: [],
+      auth: "none",
+      headersEnc: null,
+      envEnc: null,
+      oauthEnc: null,
+      enabledInChats: true,
+      enabled: true,
+      status: "ok",
+      error: null,
+      tools: [],
+      checkedAt: null,
+      createdAt: "x",
+      updatedAt: "x",
+    } as never);
+
+  test("a new chat follows the defaults", () => {
+    const t = setup(() => fullTurn(0));
+    expect(t.sessions.createConversation({})).toMatchObject({ mcpServers: null, connectors: null });
+  });
+
+  test("saves a selection and passes it to the next query, and null resets it", async () => {
+    const t = setup(() => fullTurn(0));
+    server(t, "s1");
+    const conv = t.sessions.createConversation({});
+    const seen: unknown[] = [];
+    t.sessions.mcpRuntime = { optionsFor: (c) => (seen.push([c.mcpServers, c.connectors]), null) };
+    t.sessions.connectorRuntime = { optionsFor: () => null };
+
+    const patched = t.sessions.patchConversation(conv.id, { mcpServers: ["s1", "s1"], connectors: ["gmail"] });
+    expect(patched).toMatchObject({ mcpServers: ["s1"], connectors: ["gmail"] });
+    expect(t.bus.conversations.at(-1)).toMatchObject({ mcpServers: ["s1"], connectors: ["gmail"] });
+
+    t.sessions.send(conv.id, "x");
+    await until(() => t.bus.kinds().includes("turn_result"));
+    expect(seen.at(-1)).toEqual([["s1"], ["gmail"]]);
+
+    t.sessions.patchConversation(conv.id, { mcpServers: null, connectors: null });
+    expect(t.store.getConversation(conv.id)).toMatchObject({ mcpServers: null, connectors: null });
+    t.sessions.shutdown();
+  });
+
+  test("closes the idle query so the next turn resumes with the new set", async () => {
+    const t = setup(() => fullTurn(0));
+    server(t, "s1");
+    const conv = t.sessions.createConversation({});
+    t.sessions.send(conv.id, "x");
+    await until(() => t.bus.kinds().includes("turn_result"));
+    expect(t.sessions.liveCount()).toBe(1);
+
+    t.sessions.patchConversation(conv.id, { mcpServers: ["s1"] });
+    expect(t.sessions.liveCount()).toBe(0);
+    t.sessions.send(conv.id, "again");
+    expect(t.calls.options).toHaveLength(2);
+    expect(t.calls.options[1]!.resume).toBe("sess-1");
+    t.sessions.shutdown();
+  });
+
+  test("an unchanged selection keeps the query", async () => {
+    const t = setup(() => fullTurn(0));
+    const conv = t.sessions.createConversation({});
+    t.sessions.send(conv.id, "x");
+    await until(() => t.bus.kinds().includes("turn_result"));
+    t.sessions.patchConversation(conv.id, { mcpServers: null, connectors: null });
+    expect(t.sessions.liveCount()).toBe(1);
+    t.sessions.shutdown();
+  });
+
+  test("refuses while a turn runs", () => {
+    const t = setup(() => "hang");
+    server(t, "s1");
+    const conv = t.sessions.createConversation({});
+    t.sessions.send(conv.id, "x");
+    expect(() => t.sessions.patchConversation(conv.id, { mcpServers: ["s1"] })).toThrow("Stop the current turn first.");
+    expect(t.store.getConversation(conv.id)!.mcpServers).toBeNull();
+    t.sessions.shutdown();
+  });
+
+  test("refuses unknown servers, and bot threads and runs, and leaves other fields alone", () => {
+    const t = setup(() => fullTurn(0));
+    server(t, "s1");
+    const conv = t.sessions.createConversation({});
+    expect(() => t.sessions.patchConversation(conv.id, { mcpServers: ["nope"], title: "Nope" })).toThrow(/doesn't exist/);
+    expect(t.store.getConversation(conv.id)!.title).toBe("New chat");
+    const thread = t.sessions.createConversation({ kind: "bot", botId: "b1", title: "Bot" });
+    const run = t.sessions.createConversation({ kind: "run", botId: "b1", title: "Run" });
+    for (const c of [thread, run]) {
+      expect(() => t.sessions.patchConversation(c.id, { mcpServers: ["s1"] })).toThrow(/bot's tools/);
+      expect(() => t.sessions.patchConversation(c.id, { connectors: [] })).toThrow(UserError);
+    }
+    // A no-op patch on a bot thread still works.
+    expect(t.sessions.patchConversation(thread.id, { mcpServers: null, title: "Renamed" }).title).toBe("Renamed");
   });
 });

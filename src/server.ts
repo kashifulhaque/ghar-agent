@@ -2,8 +2,11 @@ import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { z } from "zod";
 import { AccountManager } from "./agent/accounts.ts";
+import { UsageRefresher } from "./agent/usage.ts";
 import { BotManager } from "./agent/bots.ts";
+import { BrowseError, Browser, fileResponse } from "./browse.ts";
 import { buildDeniedTest, FileIndex } from "./files.ts";
+import { homeStats } from "./home.ts";
 import { listFolders } from "./folders.ts";
 import { MAX_UPLOAD_BYTES } from "./uploads.ts";
 import { type QueryFn, SessionManager, UserError } from "./agent/session.ts";
@@ -14,6 +17,7 @@ import { PRIVACY_HTML, TERMS_HTML } from "./http/legal.ts";
 import { ConnectorManager } from "./connectors/manager.ts";
 import { CONNECTORS } from "./connectors/registry.ts";
 import { McpManager } from "./mcp/manager.ts";
+import { Marketplace } from "./mcp/registry.ts";
 import { type Config, loadConfig } from "./config.ts";
 import { openDb } from "./db/index.ts";
 import { Store } from "./db/store.ts";
@@ -119,6 +123,8 @@ export interface AppOptions {
   connectorFetch?: typeof fetch;
   /** Overrides the terminal's shell, for tests. Defaults to $SHELL. */
   terminalShell?: string;
+  /** Replaces the MCP marketplace, for tests that must not reach the registry. */
+  marketplace?: Marketplace;
 }
 
 export async function createApp(cfg: Config, options: AppOptions = {}) {
@@ -127,6 +133,12 @@ export async function createApp(cfg: Config, options: AppOptions = {}) {
   const bus = new Bus();
   const accounts = new AccountManager(store, cfg, (list) => bus.accounts(list));
   const sessions = new SessionManager({ cfg, store, accounts, bus, queryFn: options.queryFn });
+  const usage = new UsageRefresher({
+    cfg,
+    accounts,
+    idleQuery: (a) => sessions.idleQuery(a),
+    queryFn: options.queryFn,
+  });
   const auth = new Auth(cfg, store);
   const push = new PushService(cfg, store);
   const bots = new BotManager({ cfg, store, sessions, accounts, bus });
@@ -142,6 +154,7 @@ export async function createApp(cfg: Config, options: AppOptions = {}) {
   sessions.connectorRuntime = connectors;
   const mcp = new McpManager({ cfg, store, key: loadConnectorKey(cfg.dataDir), bus, host: sessions, fetch: options.connectorFetch });
   sessions.mcpRuntime = mcp;
+  const marketplace = options.marketplace ?? new Marketplace();
   const terminals = new TerminalManager({
     homeDir: cfg.homeDir,
     enabled: cfg.terminal.enabled,
@@ -163,6 +176,17 @@ export async function createApp(cfg: Config, options: AppOptions = {}) {
     home: cfg.homeDir,
     denied: buildDeniedTest(cfg.homeDir, [cfg.dataDir]),
   });
+  // ---- File browser setup (owner: files agent) ----
+  const browser = new Browser(cfg);
+  const asHttpError = (err: unknown) => (err instanceof BrowseError ? new HttpError(err.status, err.message) : err);
+  /** Runs a browser call and maps its errors to HTTP statuses. */
+  const browse = (run: () => Response): Response => {
+    try {
+      return run();
+    } catch (err) {
+      throw asHttpError(err);
+    }
+  };
   const authLimiter = new RateLimiter(20, 60_000);
   const termSockets = terminalHandlers<WsData>(terminals);
   // Assigned after Bun.serve starts. Handlers run only once the server is up.
@@ -335,9 +359,15 @@ export async function createApp(cfg: Config, options: AppOptions = {}) {
             pinned: z.boolean().optional(),
             archived: z.boolean().optional(),
             cwd: z.string().min(1).max(4096).optional(),
+            mcpServers: z.array(z.string().min(1).max(100)).max(100).nullable().optional(),
+            connectors: z.array(connectorIdSchema).max(20).nullable().optional(),
           }),
         );
         return json(sessions.patchConversation(param(req, "id"), body));
+      }),
+      DELETE: api((req) => {
+        sessions.deleteConversation(param(req, "id"));
+        return json({ ok: true });
       }),
     },
     "/api/conversations/:id/events": {
@@ -474,6 +504,7 @@ export async function createApp(cfg: Config, options: AppOptions = {}) {
     },
     "/api/approvals": { GET: api(() => json(sessions.broker.pendingApprovals())) },
     "/api/accounts": { GET: api(() => json(accounts.list())) },
+    "/api/accounts/refresh": { POST: api(async () => json(await usage.refreshAll())) },
     "/api/models": {
       GET: api((req) => {
         const requested = new URL(req.url).searchParams.get("account") ?? cfg.defaultAccount;
@@ -567,8 +598,89 @@ export async function createApp(cfg: Config, options: AppOptions = {}) {
       }),
     },
     // ---- File browser routes (owner: files agent) ----
+    "/api/browse": {
+      GET: api((req) =>
+        browse(() => {
+          // Without a path, list the folder the last chat used, or the home folder when that isn't browsable.
+          const path = new URL(req.url).searchParams.get("path");
+          if (path) return json(browser.list(path));
+          try {
+            return json(browser.list(sessions.defaultChatCwd()));
+          } catch (err) {
+            if (!(err instanceof BrowseError)) throw err;
+            return json(browser.list(cfg.homeDir));
+          }
+        }),
+      ),
+      DELETE: api((req) => {
+        const q = new URL(req.url).searchParams;
+        return browse(() => {
+          browser.remove(q.get("path"), q.get("recursive") === "1");
+          return json({ ok: true });
+        });
+      }),
+    },
+    "/api/browse/file": {
+      GET: api((req) => {
+        const q = new URL(req.url).searchParams;
+        return browse(() => fileResponse(browser.file(q.get("path")), q.get("download") === "1"));
+      }),
+    },
+    "/api/browse/upload": {
+      POST: api(async (req) => {
+        const q = new URL(req.url).searchParams;
+        const length = Number(req.headers.get("content-length") ?? 0);
+        if (length > MAX_UPLOAD_BYTES + 1024 * 1024) throw new HttpError(413, "The file is larger than 25 MB.");
+        let form: FormData;
+        try {
+          form = await req.formData();
+        } catch {
+          throw new HttpError(400, "The upload isn't a valid multipart form.");
+        }
+        const file = form.get("file");
+        if (!(file instanceof File)) throw new HttpError(400, 'The form needs a "file" field.');
+        try {
+          return json(await browser.upload(q.get("path"), file, q.get("overwrite") === "1"));
+        } catch (err) {
+          throw asHttpError(err);
+        }
+      }),
+    },
+    "/api/browse/mkdir": {
+      POST: api(async (req) => {
+        const body = await readJson(req, z.object({ path: z.string().max(4096) }));
+        return browse(() => json(browser.mkdir(body.path), 201));
+      }),
+    },
+    "/api/browse/rename": {
+      POST: api(async (req) => {
+        const body = await readJson(req, z.object({ path: z.string().max(4096), name: z.string().min(1).max(255) }));
+        return browse(() => json(browser.rename(body.path, body.name)));
+      }),
+    },
     // ---- MCP marketplace routes (owner: marketplace agent) ----
+    "/api/mcp-marketplace": {
+      GET: api(async (req) => {
+        const q = new URL(req.url).searchParams;
+        return json(await marketplace.search({ q: q.get("q") ?? "", category: q.get("category") ?? undefined, cursor: q.get("cursor") }));
+      }),
+    },
     // ---- Homepage and usage routes (owner: homepage agent) ----
+    "/api/home": {
+      GET: api(() =>
+        json(
+          homeStats({
+            store,
+            accounts,
+            version: cfg.version,
+            workspaceDir: cfg.workspaceDir,
+            timeZone: cfg.timeZone,
+            liveQueries: () => sessions.liveCount(),
+            maxLiveQueries: cfg.maxLiveQueries,
+          }),
+        ),
+      ),
+    },
   };
 
   server = Bun.serve<WsData>({

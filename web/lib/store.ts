@@ -281,6 +281,9 @@ function handleMessage(m: ServerMessage) {
       }
       break;
     }
+    case "conversation_deleted":
+      removeConversation(m.conversationId);
+      break;
     case "accounts":
       accounts.value = m.accounts;
       break;
@@ -457,6 +460,69 @@ export async function newConversation(opts?: { quiet?: boolean }): Promise<Conve
   } catch (e) {
     if (!opts?.quiet) showToast(`Couldn't start a conversation. ${(e as Error).message}`, "error");
     return null;
+  }
+}
+
+// ---- Conversation deletion and per-chat MCP selection ----
+
+/** Drops a deleted conversation from every list and cache. Leaves its page if it was open. */
+export function removeConversation(id: string) {
+  const gone = conversations.value.find((c) => c.id === id);
+  const wasOpen = activeId.value === id;
+  conversations.value = conversations.value.filter((c) => c.id !== id);
+  if (convData.value[id]) {
+    const next = { ...convData.value };
+    delete next[id];
+    convData.value = next;
+  }
+  queue.delete(id);
+  deltaBuf.delete(id);
+  clearThink(id);
+  if (deltas.value[id] !== undefined) {
+    const next = { ...deltas.value };
+    delete next[id];
+    deltas.value = next;
+  }
+  if (Object.values(pending.value).some((a) => a.conversationId === id)) {
+    pending.value = Object.fromEntries(Object.entries(pending.value).filter(([, a]) => a.conversationId !== id));
+  }
+  drafts.delete(id);
+  const runs = Object.entries(botRuns.value).filter(([, ids]) => ids.includes(id));
+  if (runs.length > 0) {
+    const next = { ...botRuns.value };
+    for (const [botId, ids] of runs) next[botId] = ids.filter((x) => x !== id);
+    botRuns.value = next;
+  }
+  if (wasOpen) {
+    // A run opened from its bot's page returns to that page. Everything else goes home.
+    if (gone?.kind === "run" && gone.botId && bots.value.some((b) => b.id === gone.botId)) openBot(gone.botId);
+    else openHome();
+  }
+}
+
+/** Deletes a conversation for good. The server broadcasts the removal. Returns false when it failed. */
+export async function deleteConversation(id: string): Promise<boolean> {
+  try {
+    await api("DELETE", `/api/conversations/${id}`);
+    // The broadcast usually arrives first. Removing twice is harmless.
+    removeConversation(id);
+    return true;
+  } catch (e) {
+    showToast(`Couldn't delete the conversation. ${(e as Error).message}`, "error");
+    return false;
+  }
+}
+
+/** Sets which MCP servers and connectors a chat loads. null for either list follows the defaults. Returns an error message, or null. */
+export async function setConversationTools(
+  id: string,
+  patch: { mcpServers?: string[] | null; connectors?: ConnectorId[] | null },
+): Promise<string | null> {
+  try {
+    upsertConversation(await api<Conversation>("PATCH", `/api/conversations/${id}`, patch));
+    return null;
+  } catch (e) {
+    return (e as Error).message;
   }
 }
 

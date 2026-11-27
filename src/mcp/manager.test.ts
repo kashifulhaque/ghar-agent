@@ -261,6 +261,23 @@ describe("optionsFor", () => {
     expect(mgr.optionsFor({ id: "c", kind: "bot" }, null)).toBeNull();
   });
 
+  test("a chat with a saved selection gets exactly those working servers", async () => {
+    const { mgr, a, noChats, off, broken } = await seeded();
+    // The selection can add a server that is off for chats, but never a disabled or failing one.
+    const o = mgr.optionsFor({ id: "c", kind: "chat", mcpServers: [noChats.id, off.id, broken.id, "gone"] }, null)!;
+    expect(Object.keys(o.mcpServers)).toEqual([noChats.name]);
+    expect(Object.keys(mgr.optionsFor({ id: "c", kind: "chat", mcpServers: [a.id] }, null)!.mcpServers)).toEqual([a.name]);
+    // An empty selection loads nothing; null follows the defaults.
+    expect(mgr.optionsFor({ id: "c", kind: "chat", mcpServers: [] }, null)).toBeNull();
+    expect(Object.keys(mgr.optionsFor({ id: "c", kind: "chat", mcpServers: null }, null)!.mcpServers)).toHaveLength(2);
+  });
+
+  test("a bot or run ignores a chat selection", async () => {
+    const { mgr, a, noChats } = await seeded();
+    const o = mgr.optionsFor({ id: "c", kind: "bot", mcpServers: [noChats.id] }, [a.id])!;
+    expect(Object.keys(o.mcpServers)).toEqual([a.name]);
+  });
+
   test("returns null when no server loads", () => {
     const { mgr } = setup();
     expect(mgr.optionsFor({ id: "c", kind: "chat" }, null)).toBeNull();

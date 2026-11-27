@@ -426,16 +426,22 @@ export class ConnectorManager {
   // ---- Queries ----
 
   /**
-   * The connectors a conversation gets. A chat gets every connected connector that is on for chats.
-   * A bot or run gets its own list, limited to connected ones. Returns null when none load.
+   * The connectors a conversation gets. A chat with a saved selection (`connectors` isn't null) gets those
+   * connectors. Any other chat gets every connected connector that is on for chats. A bot or run gets its own
+   * list. Only connected connectors load. Returns null when none load.
    */
-  optionsFor(conv: Pick<ConversationInternals, "id" | "kind">, botConnectors: ConnectorId[] | null): ConnectorOptions | null {
+  optionsFor(
+    conv: Pick<ConversationInternals, "id" | "kind"> & Partial<Pick<ConversationInternals, "connectors">>,
+    botConnectors: ConnectorId[] | null,
+  ): ConnectorOptions | null {
+    const chosen = conv.kind === "chat" ? (conv.connectors ?? null) : null;
     const rows = new Map(this.store.listConnections().map((r) => [r.connector, r]));
     const loaded: { def: ConnectorDef; row: ConnectionRow }[] = [];
     for (const def of this.defs) {
       const row = rows.get(def.id);
       if (!row || row.status !== "connected") continue;
-      const wanted = conv.kind === "chat" ? row.enabledInChats : (botConnectors ?? []).includes(def.id);
+      const wanted =
+        conv.kind === "chat" ? (chosen ? chosen.includes(def.id) : row.enabledInChats) : (botConnectors ?? []).includes(def.id);
       if (wanted) loaded.push({ def, row });
     }
     if (loaded.length === 0) return null;

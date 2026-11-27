@@ -13,9 +13,15 @@ import {
   folderOpen,
   pendingCwd,
   connectorsView,
+  connectorsState,
+  mcpServers,
   mcpView,
   contextOpen,
   openBot,
+  openConnectors,
+  openMcp,
+  setConversationTools,
+  showToast,
   setPermissionMode,
   loadModels,
   models,
@@ -29,11 +35,13 @@ import {
 } from "../lib/store.ts";
 import { BotAvatar } from "./BotAvatar.tsx";
 import { Icon } from "./Icon.tsx";
+import { UsageButton } from "./UsageMeter.tsx";
 import { useMedia } from "./hooks.ts";
 import { resetOf } from "./Quota.tsx";
 import { effortLabel } from "../lib/timeline.ts";
 import { terminalView } from "../lib/terminal.ts";
 import { shortPath, tildePath } from "../lib/folders.ts";
+import { connectedConnectors, hasCustomTools, loadedConnectorIds, loadedServerIds, toggled, usableServers } from "../lib/tools.ts";
 
 function Pop({
   label,
@@ -313,6 +321,123 @@ function ModePicker({ conv }: { conv: Conversation }) {
   );
 }
 
+/** Which MCP servers and connectors a chat loads. Fewer tools mean less context spent on tool definitions. */
+function ToolsPicker({ conv }: { conv: Conversation }) {
+  const [saving, setSaving] = useState(false);
+  const servers = usableServers(mcpServers.value);
+  const connectors = connectedConnectors(connectorsState.value.connectors);
+  const onServers = loadedServerIds(conv, mcpServers.value);
+  const onConnectors = loadedConnectorIds(conv, connectorsState.value.connectors);
+  const count = onServers.length + onConnectors.length;
+  const busy = conv.state === "running" || conv.state === "waiting_approval";
+  const custom = hasCustomTools(conv);
+  const nothing = servers.length === 0 && connectors.length === 0;
+
+  const save = async (patch: Parameters<typeof setConversationTools>[1]) => {
+    if (saving || busy) return;
+    setSaving(true);
+    const error = await setConversationTools(conv.id, patch);
+    setSaving(false);
+    if (error) showToast(`Couldn't change the tools. ${error}`, "error");
+  };
+
+  return (
+    <Pop
+      label={`Tools: ${count} ${count === 1 ? "server" : "servers"} loaded${custom ? "" : ", defaults"}. Choose the MCP servers and connectors this chat uses`}
+      title="Tools"
+      trigger={
+        <span class={`chip-t tools${custom ? " custom" : ""}`}>
+          <Icon name="plug" size={14} />
+          Tools
+          <span class="mono num chip-sub"> {count}</span>
+          <Icon name="down" size={14} />
+        </span>
+      }
+    >
+      {(close) => (
+        <div class="menu">
+          {servers.length > 0 && (
+            <div class="menu-sec first">
+              <p class="eyebrow">MCP servers</p>
+              {servers.map((s) => {
+                const on = onServers.includes(s.id);
+                return (
+                  <button
+                    key={s.id}
+                    type="button"
+                    role="menuitemcheckbox"
+                    aria-checked={on}
+                    class="menu-row toggle"
+                    disabled={busy || saving}
+                    onClick={() => void save({ mcpServers: toggled(onServers, s.id) })}
+                  >
+                    <span class="menu-main">
+                      <span>{s.label}</span>
+                      <span class="menu-hint">{s.tools.length > 0 ? `${s.tools.length} ${s.tools.length === 1 ? "tool" : "tools"}` : "Tools not listed yet"}</span>
+                    </span>
+                    <span class={`switch ${on ? "on" : ""}`} aria-hidden="true">
+                      <i />
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+          {connectors.length > 0 && (
+            <div class={`menu-sec${servers.length === 0 ? " first" : ""}`}>
+              <p class="eyebrow">Connectors</p>
+              {connectors.map((c) => {
+                const on = onConnectors.includes(c.id);
+                return (
+                  <button
+                    key={c.id}
+                    type="button"
+                    role="menuitemcheckbox"
+                    aria-checked={on}
+                    class="menu-row toggle"
+                    disabled={busy || saving}
+                    onClick={() => void save({ connectors: toggled(onConnectors, c.id) })}
+                  >
+                    <span class="menu-main">
+                      <span>{c.name}</span>
+                      <span class="menu-hint">{c.accountLabel ?? "Connected"}</span>
+                    </span>
+                    <span class={`switch ${on ? "on" : ""}`} aria-hidden="true">
+                      <i />
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+          {nothing && <p class="menu-note">No MCP servers or connectors are ready. Add one, then choose it here.</p>}
+          <div class="menu-sec">
+            <button
+              type="button"
+              role="menuitem"
+              class="menu-row"
+              disabled={!custom || busy || saving}
+              onClick={() => void save({ mcpServers: null, connectors: null })}
+            >
+              <span class="menu-main">
+                <span>Use defaults</span>
+                <span class="menu-hint">Load what each server and connector has on for chats.</span>
+              </span>
+            </button>
+            <button type="button" role="menuitem" class="menu-row" onClick={() => (close(), openMcp())}>
+              Manage MCP servers
+            </button>
+            <button type="button" role="menuitem" class="menu-row" onClick={() => (close(), openConnectors())}>
+              Manage connectors
+            </button>
+          </div>
+          <p class="menu-note">{busy ? "Stop the current turn to change tools." : "Changes apply from your next message. Claude keeps the conversation."}</p>
+        </div>
+      )}
+    </Pop>
+  );
+}
+
 export function fmtTokens(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(n >= 10_000_000 ? 0 : 1)}M`;
   if (n >= 1000) return `${(n / 1000).toFixed(n >= 100_000 ? 0 : 1)}k`;
@@ -485,9 +610,7 @@ export function Header({ conv }: { conv: Conversation | null }) {
         <button type="button" class="iconbtn narrow-only" aria-label="New conversation" onClick={() => void newConversation()}>
           <Icon name="plus" size={22} />
         </button>
-        <button type="button" class="iconbtn" aria-label="Settings" onClick={() => (settingsOpen.value = true)}>
-          <Icon name="sliders" size={20} />
-        </button>
+        <UsageButton onOpen={() => (settingsOpen.value = true)} />
       </div>
       <div class="head-strip">
         {conv && (
@@ -496,6 +619,7 @@ export function Header({ conv }: { conv: Conversation | null }) {
             <ModelPicker conv={conv} />
             <ModePicker conv={conv} />
             {conv.kind !== "run" && <FolderChip conv={conv} />}
+            {conv.kind === "chat" && <ToolsPicker conv={conv} />}
             <ContextChip conv={conv} />
             {acct && (
               <span class="meters">

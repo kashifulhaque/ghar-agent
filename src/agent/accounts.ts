@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, mkdirSync, realpathSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Config } from "../config.ts";
 import type { Store } from "../db/store.ts";
@@ -74,6 +74,42 @@ export function copyTranscript(
   mkdirSync(dirname(target), { recursive: true });
   copyFileSync(source, target);
   return true;
+}
+
+/**
+ * Deletes a session's transcript (and its subagent folder) from every project folder of both accounts.
+ * Searching by session ID covers copies left by account or folder switches, and the /home and /var/home
+ * spellings of one folder. Missing files are fine. Returns the number of files and folders removed.
+ */
+export function deleteTranscripts(
+  cfg: Pick<Config, "personalConfigDir" | "workConfigDir">,
+  sessionId: string,
+): number {
+  // A session ID is a UUID. Refuse anything that could leave the projects folder.
+  if (!/^[A-Za-z0-9-]{1,100}$/.test(sessionId)) return 0;
+  let removed = 0;
+  for (const account of ACCOUNTS) {
+    const projects = join(configDirFor(account, cfg), "projects");
+    let folders: string[];
+    try {
+      folders = readdirSync(projects);
+    } catch {
+      continue; // The account has no projects folder.
+    }
+    for (const folder of folders) {
+      for (const name of [`${sessionId}.jsonl`, sessionId]) {
+        const target = join(projects, folder, name);
+        if (!existsSync(target)) continue;
+        try {
+          rmSync(target, { recursive: true, force: true });
+          removed += 1;
+        } catch {
+          // Leave it; the next delete or a manual clean-up can remove it.
+        }
+      }
+    }
+  }
+  return removed;
 }
 
 export function isLoggedIn(account: Account, cfg: Pick<Config, "personalConfigDir" | "workConfigDir">): boolean {
@@ -193,6 +229,35 @@ export class AccountManager {
       windows: Object.keys(update.windows).length > 0 ? { ...r.windows, ...update.windows } : r.windows,
     }));
     return update;
+  }
+
+  /**
+   * Merges windows from a usage refresh. The refresh reports no status of its own, so a window that is
+   * not full keeps an earlier "allowed_warning" while the same window runs, and otherwise reads "allowed".
+   * A refresh also settles the account's status: "rejected" when a main window is full, else "allowed"
+   * (or "allowed_warning" when a main window carries that warning).
+   */
+  applyUsage(account: Account, fresh: Record<string, QuotaWindow>): void {
+    this.save(account, (r) => {
+      const windows = { ...r.windows };
+      for (const [key, w] of Object.entries(fresh)) {
+        const before = r.windows[key];
+        const sameWindow = before?.resetsAt !== undefined && before.resetsAt === w.resetsAt;
+        const warn = w.status === "allowed" && before?.status === "allowed_warning" && sameWindow;
+        windows[key] = warn ? { ...w, status: "allowed_warning" } : w;
+      }
+      const main = ["five_hour", "seven_day"].map((k) => windows[k]).filter((w): w is QuotaWindow => !!w);
+      const full = main.filter((w) => w.status === "rejected");
+      const warning = main.some((w) => w.status === "allowed_warning");
+      const quotaStatus = full.length ? "rejected" : warning ? "allowed_warning" : "allowed";
+      const resets = full.map((w) => w.resetsAt).filter((t): t is number => t !== undefined);
+      return {
+        ...r,
+        quotaStatus,
+        resetsAt: full.length && resets.length ? Math.max(...resets) : r.resetsAt,
+        windows,
+      };
+    });
   }
 
   markRejected(account: Account, resetsAt?: number): void {

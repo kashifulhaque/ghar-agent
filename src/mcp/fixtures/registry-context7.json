@@ -1,0 +1,156 @@
+{
+ "servers": [
+  {
+   "server": {
+    "$schema": "https://static.modelcontextprotocol.io/schemas/2025-09-29/server.schema.json",
+    "name": "ai.smithery/renCosta2025-context7fork",
+    "description": "Get up-to-date, version-specific documentation and code examples from official sources directly in\u2026",
+    "repository": {
+     "url": "https://github.com/renCosta2025/context7fork",
+     "source": "github"
+    },
+    "version": "1.0.13",
+    "remotes": [
+     {
+      "type": "streamable-http",
+      "url": "https://server.smithery.ai/@renCosta2025/context7fork/mcp",
+      "headers": [
+       {
+        "description": "Bearer token for Smithery authentication",
+        "value": "Bearer {smithery_api_key}",
+        "name": "Authorization"
+       }
+      ]
+     }
+    ]
+   },
+   "_meta": {
+    "io.modelcontextprotocol.registry/official": {
+     "status": "active",
+     "statusChangedAt": "2025-09-29T10:26:07.372529Z",
+     "publishedAt": "2025-09-29T10:26:07.372529Z",
+     "updatedAt": "2025-09-29T10:26:07.372529Z",
+     "isLatest": true
+    }
+   }
+  },
+  {
+   "server": {
+    "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+    "name": "com.clauxel.context7docs/context7docs-mcp",
+    "description": "A paid remote MCP for Context7 MCP docs, built to return verdicts, receipts, usage logs, and audit-r",
+    "repository": {
+     "url": "https://github.com/clauxel/context7-private-docs-mcp-mcp",
+     "source": "github"
+    },
+    "version": "1.0.0",
+    "remotes": [
+     {
+      "type": "streamable-http",
+      "url": "https://context7docs.clauxel.com/mcp",
+      "headers": [
+       {
+        "description": "Bearer token from the product website.",
+        "name": "Authorization"
+       }
+      ]
+     }
+    ],
+    "_meta": {
+     "io.modelcontextprotocol.registry/publisher-provided": {
+      "server_card_url": "https://context7docs.clauxel.com/server-card.json",
+      "tags": [
+       "context7docs",
+       "context7-mcp-docs",
+       "remote-mcp",
+       "paid-mcp",
+       "agent-tools"
+      ],
+      "title": "Context7 Private Docs MCP"
+     }
+    }
+   },
+   "_meta": {
+    "io.modelcontextprotocol.registry/official": {
+     "status": "active",
+     "statusChangedAt": "2026-05-26T12:42:08.829726Z",
+     "publishedAt": "2026-05-26T12:42:08.829726Z",
+     "updatedAt": "2026-05-26T12:42:08.829726Z",
+     "isLatest": true
+    }
+   }
+  },
+  {
+   "server": {
+    "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+    "name": "io.github.upstash/context7",
+    "description": "Up-to-date docs for AI agents",
+    "title": "Context7",
+    "repository": {
+     "url": "https://github.com/upstash/context7",
+     "source": "github"
+    },
+    "version": "4.9.1",
+    "websiteUrl": "https://context7.com",
+    "packages": [
+     {
+      "registryType": "npm",
+      "identifier": "@upstash/context7-mcp",
+      "version": "4.9.1",
+      "transport": {
+       "type": "stdio"
+      },
+      "environmentVariables": [
+       {
+        "description": "API key for authentication",
+        "isSecret": true,
+        "name": "CONTEXT7_API_KEY"
+       }
+      ]
+     },
+     {
+      "registryType": "mcpb",
+      "identifier": "https://github.com/upstash/context7/releases/download/mcpb-v4.9.1/context7.mcpb",
+      "version": "4.9.1",
+      "fileSha256": "d2238ddfa5a5a6eb51c66d7ced1f1fdef510e7771a41f2124f0f055c626a3d91",
+      "transport": {
+       "type": "stdio"
+      },
+      "environmentVariables": [
+       {
+        "description": "API key for authentication",
+        "isSecret": true,
+        "name": "CONTEXT7_API_KEY"
+       }
+      ]
+     }
+    ],
+    "remotes": [
+     {
+      "type": "streamable-http",
+      "url": "https://mcp.context7.com/mcp",
+      "headers": [
+       {
+        "description": "API key for authentication. Accepts \"Bearer <key>\" or the raw key.",
+        "isSecret": true,
+        "name": "Authorization"
+       }
+      ]
+     }
+    ]
+   },
+   "_meta": {
+    "io.modelcontextprotocol.registry/official": {
+     "status": "active",
+     "statusChangedAt": "2026-11-27T08:38:34.691509Z",
+     "publishedAt": "2026-11-27T08:38:34.691509Z",
+     "updatedAt": "2026-11-27T08:38:34.691509Z",
+     "isLatest": true
+    }
+   }
+  }
+ ],
+ "metadata": {
+  "count": 3
+ }
+}

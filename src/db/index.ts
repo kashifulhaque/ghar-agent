@@ -237,6 +237,11 @@ export const MIGRATIONS: string[] = [
   ALTER TABLE conversations ADD COLUMN cwd TEXT;
   ALTER TABLE bots ADD COLUMN cwd TEXT;
   `,
+  `
+  -- Per-chat tool selection. NULL follows each server's and connector's "enabled in chats" setting.
+  ALTER TABLE conversations ADD COLUMN mcp_servers TEXT;
+  ALTER TABLE conversations ADD COLUMN connectors TEXT;
+  `,
 ];
 
 export function migrate(db: Database): void {

@@ -4446,10 +4446,1020 @@ html.kb .term-keys {
 
 /* ---- Deletion and per-chat MCP (owner: deletion/MCP agent) ---- */
 
+/* The first section under a menu's title needs no divider. */
+.menu-sec.first {
+  margin-top: 0;
+  border-top: 0;
+}
+
+/* A chat with its own tool selection reads differently from one on the defaults. */
+.chip-t.tools.custom svg:first-child {
+  color: var(--ink);
+}
+
+/* The inline "Delete permanently?" step in a conversation's menu. */
+.crow-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 20px 8px;
+}
+
+.crow-confirm p {
+  flex: 1 1 100%;
+  margin: 0;
+  font-size: 13.5px;
+  color: var(--ink);
+}
+
+.crow-actions .link.danger-text {
+  color: var(--error);
+  text-decoration-color: color-mix(in srgb, var(--error) 45%, transparent);
+}
+
 /* ---- File browser (owner: files agent) ---- */
+
+.fb {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
+.fb-list {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.fb:not(.split) .fb-list {
+  width: 100%;
+  max-width: calc(var(--col) + 2 * var(--gutter) + 120px);
+  margin: 0 auto;
+}
+
+.fb.split .fb-list {
+  flex: 0 0 44%;
+  max-width: 560px;
+  border-right: 1px solid var(--hairline);
+}
+
+.fb-top {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 4px var(--gutter) 8px;
+}
+
+.fb-bar {
+  display: flex;
+  align-items: center;
+  border-bottom: 1px solid var(--hairline);
+  margin: 0 -8px;
+}
+
+.fb-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.fb-find {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.fb-find .field {
+  flex: 1;
+  min-width: 0;
+}
+
+.fb-hidden {
+  flex: none;
+  white-space: nowrap;
+  padding: 0 4px;
+}
+
+.fb-hidden.on {
+  color: var(--ink);
+}
+
+.fb-status {
+  margin: 0;
+  font-size: 12px;
+  color: var(--ink2);
+}
+
+.fb-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0 var(--gutter) 24px;
+  -webkit-overflow-scrolling: touch;
+}
+
+.fb-rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.fb-rows li {
+  display: flex;
+  align-items: center;
+  border-bottom: 1px solid var(--hairline);
+}
+
+.fb-rows li.on {
+  background: var(--subtle);
+}
+
+.fb-row {
+  flex: 1;
+  min-width: 0;
+  min-height: 56px;
+  padding: 6px 4px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  text-align: left;
+  color: var(--ink);
+}
+
+.fb-row.dim {
+  color: var(--ink2);
+}
+
+.fb-row:hover {
+  background: var(--subtle);
+}
+
+.fb-name {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.fb-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 15px;
+}
+
+.fb-sub {
+  font-size: 11.5px;
+  color: var(--ink2);
+}
+
+.fb-empty {
+  margin: 16px 4px;
+  font-size: 14px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.fb-path {
+  overflow-wrap: anywhere;
+}
+
+a.btn {
+  text-decoration: none;
+}
+
+.fb-menu {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 0 8px;
+}
+
+.fb-name-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 8px 0 12px;
+}
+
+.fb-drop {
+  position: absolute;
+  inset: 8px;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: color-mix(in srgb, var(--paper) 86%, transparent);
+  border: 2px dashed var(--outline);
+  border-radius: 12px;
+  pointer-events: none;
+}
+
+.fb-drop .serif-title {
+  font-size: 26px;
+}
+
+.fb-pane {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 8px 24px 24px;
+}
+
+.fv {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.fv-head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.fv-name {
+  margin: 0;
+  font-family: var(--serif);
+  font-weight: 350;
+  font-size: 22px;
+  overflow-wrap: anywhere;
+}
+
+.fv-meta {
+  margin: 0;
+  font-size: 12px;
+  color: var(--ink2);
+}
+
+.fv-body {
+  min-width: 0;
+}
+
+.fv-img {
+  display: block;
+  max-width: 100%;
+  max-height: 70vh;
+  margin: 0 auto;
+  object-fit: contain;
+  border: 1px solid var(--hairline);
+  border-radius: 6px;
+  background: var(--subtle);
+}
+
+.fv-pdf {
+  display: block;
+  width: 100%;
+  height: 70vh;
+  border: 1px solid var(--hairline);
+  border-radius: 6px;
+  background: var(--subtle);
+}
+
+.fv-code.raw {
+  max-height: none;
+}
+
+.fv-md {
+  overflow-wrap: anywhere;
+}
+
+/* On a phone the preview fills the screen. The sheet title repeats the name, so the head drops it. */
+.sheet:has(.fv-full) {
+  height: 100%;
+  max-height: none;
+  border-radius: 0;
+}
+
+.fv-full .fv-head .fv-name {
+  display: none;
+}
+
+@media (min-width: 720px) {
+  .sheet.right:has(.fv-full) {
+    width: min(760px, 100%);
+  }
+}
 
 /* ---- MCP marketplace (owner: marketplace agent) ---- */
 
+.mkt {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.mkt-tabs {
+  margin-bottom: 4px;
+}
+
+.mkt-search {
+  margin: 0;
+}
+
+.mkt-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.mkt-chip {
+  min-height: 36px;
+  padding: 0 12px;
+  font-size: 13px;
+  border: 1px solid var(--control);
+  border-radius: 999px;
+  color: var(--ink2);
+}
+
+.mkt-chip.on {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--on-ink);
+}
+
+.mkt-h {
+  margin: 8px 0 8px;
+}
+
+.mkt-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 14px;
+  margin-top: 8px;
+}
+
+@media (min-width: 900px) {
+  .mkt-grid {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+
+.mkt-card .conn-btns {
+  margin-top: auto;
+}
+
+.mkt-desc {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.45;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.mkt-tags {
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.mkt-docs {
+  margin-left: auto;
+  font-size: 13px;
+}
+
+.mkt-hint,
+.mkt-warn {
+  color: var(--ink2);
+}
+
+.mkt-cmd {
+  overflow-wrap: anywhere;
+}
+
+.mkt-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.mkt-more {
+  align-self: flex-start;
+}
+
 /* ---- Homepage and sidebar links (owner: homepage agent) ---- */
 
+/* Sidebar: Home and Files above the Chats and Bots switch. */
+.side-links {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 12px 8px;
+}
+
+.side-link {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 40px;
+  padding: 0 8px;
+  border-radius: 6px;
+  color: var(--ink2);
+  font-size: 15px;
+  text-align: left;
+  transition: background-color 150ms var(--ease), color 150ms var(--ease);
+}
+
+.side-link:hover {
+  background: var(--subtle);
+  color: var(--ink);
+}
+
+.side-link.on {
+  background: var(--subtle);
+  color: var(--ink);
+  font-weight: 500;
+}
+
+@media (pointer: coarse) {
+  .side-link {
+    min-height: 44px;
+  }
+}
+
+/* Homepage. Hairlines and mono labels; color only where it carries meaning. */
+.col.home {
+  max-width: 980px;
+  padding-top: 24px;
+  padding-bottom: 56px;
+}
+
+.home-hero {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.home-hero-text {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.home-hero .serif-title {
+  font-size: clamp(32px, 8vw, 46px);
+}
+
+.home-hero .mark {
+  flex: none;
+  margin: 0;
+}
+
+.home-lede {
+  margin: 0;
+  color: var(--ink2);
+  max-width: 52ch;
+}
+
+.home-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 18px;
+}
+
+.home-err {
+  margin-top: 16px;
+}
+
+.link-btn {
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.home-wait {
+  margin-top: 28px;
+}
+
+.home-alert {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 48px;
+  margin-top: 20px;
+  padding: 8px 14px;
+  border: 1px solid color-mix(in srgb, var(--oxblood) 45%, var(--hairline));
+  border-radius: 6px;
+  background: var(--oxblood-soft);
+  text-align: left;
+}
+
+.home-alert .dot {
+  background: var(--oxblood);
+  animation: pulse 1.4s ease-in-out infinite;
+}
+
+.home-alert > span:nth-child(2) {
+  flex: 1;
+  min-width: 0;
+}
+
+.home-alert-go {
+  flex: none;
+  font-size: 10.5px;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--oxblood-deep);
+}
+
+.home-sec {
+  margin-top: 28px;
+  min-width: 0;
+  animation: enter 400ms var(--ease) both;
+}
+
+.home-h {
+  padding-bottom: 8px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--hairline);
+}
+
+.home-none {
+  margin: 12px 0 0;
+  max-width: 44ch;
+}
+
+/* Activity: three totals, and the 14-day line. */
+.home-activity {
+  display: grid;
+  gap: 16px;
+  padding-top: 12px;
+}
+
+.home-nums {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.home-num p {
+  margin: 0;
+}
+
+.home-num .quiet {
+  font-size: 11.5px;
+  line-height: 1.4;
+  margin-top: 2px;
+}
+
+.home-big {
+  margin: 0;
+  font-family: var(--serif);
+  font-size: 34px;
+  font-weight: 350;
+  line-height: 1.1;
+  letter-spacing: -0.01em;
+}
+
+.home-unit {
+  margin-left: 6px;
+  font-family: var(--mono);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  color: var(--ink2);
+}
+
+.home-spark {
+  margin: 0;
+}
+
+.home-spark svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: 84px;
+  overflow: visible;
+}
+
+.spark-base {
+  stroke: var(--hairline);
+  stroke-width: 1;
+}
+
+.spark-line {
+  fill: none;
+  stroke: var(--ink);
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.spark-area {
+  fill: color-mix(in srgb, var(--ink) 8%, transparent);
+  stroke: none;
+}
+
+.spark-dot {
+  fill: var(--oxblood);
+}
+
+.home-spark figcaption {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 6px;
+  font-size: 11px;
+}
+
+/* Quota meters, one block per account. */
+.home-quota {
+  display: grid;
+  gap: 0 40px;
+}
+
+.home-acct {
+  padding: 14px 0;
+  border-bottom: 1px solid var(--hairline);
+}
+
+.home-acct-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.home-acct-t {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 500;
+}
+
+.home-meters {
+  display: grid;
+  gap: 14px;
+  margin-top: 12px;
+}
+
+.home-meter-top {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 11.5px;
+}
+
+.home-meter-l {
+  letter-spacing: 0.04em;
+  color: var(--ink2);
+}
+
+.home-meter-bar {
+  height: 4px;
+  margin-top: 6px;
+  background: var(--hairline);
+  border-radius: 2px;
+  overflow: hidden;
+}
+
+.home-meter-bar i {
+  display: block;
+  height: 100%;
+  background: var(--ink2);
+  border-radius: 2px;
+  transition: width 400ms var(--ease);
+}
+
+.home-meter.allowed_warning .home-meter-bar i {
+  background: var(--ochre);
+}
+
+.home-meter.allowed_warning .home-meter-v {
+  color: var(--ochre-ink);
+}
+
+.home-meter.rejected .home-meter-bar i {
+  background: var(--oxblood);
+}
+
+.home-meter.rejected .home-meter-v {
+  color: var(--error);
+}
+
+.home-meter-r,
+.home-asof {
+  margin: 4px 0 0;
+  font-size: 11px;
+}
+
+.home-asof {
+  margin-top: 10px;
+}
+
+/* Lists: recent chats, routines, reports. */
+.home-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.home-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  min-height: 48px;
+  padding: 6px 4px;
+  border-bottom: 1px solid var(--hairline);
+  text-align: left;
+  transition: background-color 150ms var(--ease);
+}
+
+.home-row:hover {
+  background: var(--subtle);
+}
+
+.home-row-main {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  color: var(--ink2);
+}
+
+.home-row-t {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink);
+  font-size: 15px;
+}
+
+.home-row-t .quiet {
+  font-size: inherit;
+}
+
+.home-row-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+  font-size: 11.5px;
+}
+
+.home-row-meta .quiet {
+  font-size: inherit;
+  white-space: nowrap;
+}
+
+.home-row-meta .stat {
+  font-size: 11px;
+}
+
+.home-level {
+  flex: none;
+  min-width: 64px;
+  font-size: 11px;
+}
+
+/* Setup tiles. */
+.home-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
+  gap: 10px;
+  padding-top: 12px;
+}
+
+.home-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--hairline);
+  border-radius: 6px;
+  text-align: left;
+}
+
+.home-tile p {
+  margin: 0;
+}
+
+.home-tile .mono {
+  font-size: 11.5px;
+}
+
+.home-tile.go {
+  transition: background-color 150ms var(--ease), border-color 150ms var(--ease);
+}
+
+.home-tile.go:hover {
+  background: var(--subtle);
+  border-color: var(--control);
+}
+
+.home-foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 18px;
+  margin-top: 36px;
+  padding-top: 12px;
+  border-top: 1px solid var(--hairline);
+  font-size: 11.5px;
+}
+
+.home-foot-path {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (min-width: 900px) {
+  .home-activity {
+    grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+    align-items: end;
+    gap: 40px;
+  }
+
+  .home-quota {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .home-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0 40px;
+    align-items: start;
+  }
+
+  .home-grid > .home-sec:last-child {
+    grid-column: 1 / -1;
+  }
+}
+
 /* ---- Usage meters (owner: usage agent) ---- */
+
+/* Header button: the icon, then two tiny meters. Sized to fit in 90px. */
+.usage-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  max-width: 90px;
+  height: 44px;
+  padding: 0 6px;
+  color: var(--ink2);
+  border-radius: 6px;
+}
+
+.usage-btn:hover {
+  color: var(--ink);
+}
+
+.usage-meters {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.usage-line {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 10px;
+  line-height: 1;
+  color: var(--ink2);
+}
+
+.usage-l {
+  width: 14px;
+}
+
+.usage-bar {
+  display: block;
+  width: 14px;
+  height: 3px;
+  background: var(--hairline);
+  border-radius: 2px;
+  overflow: hidden;
+}
+
+.usage-bar i,
+.usage-track i {
+  display: block;
+  height: 100%;
+  background: var(--ink2);
+}
+
+.usage-v {
+  min-width: 26px;
+  text-align: right;
+}
+
+/* Tone: warning from 75% used, danger from 95% or a rejected window. */
+.usage-warn .usage-bar i,
+.usage-warn .usage-track i {
+  background: var(--ochre);
+}
+
+.usage-warn .usage-v,
+.usage-warn .usage-pct {
+  color: var(--ochre-ink);
+}
+
+.usage-bad .usage-bar i,
+.usage-bad .usage-track i {
+  background: var(--oxblood);
+}
+
+.usage-bad .usage-v,
+.usage-bad .usage-pct {
+  color: var(--error);
+}
+
+/* On a phone the bars go, and the percentages stay. */
+@media (max-width: 420px) {
+  .usage-bar {
+    display: none;
+  }
+}
+
+/* Settings: one block per account, with a full-width bar for each window. */
+.usage-acct + .usage-acct {
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid var(--hairline);
+}
+
+.usage-name {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0 0 10px;
+  color: var(--ink);
+  font-size: 15px;
+}
+
+.usage-plan {
+  font-size: 11px;
+  color: var(--ink2);
+}
+
+.usage-win {
+  margin: 0 0 12px;
+}
+
+.usage-win-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  font-size: 14px;
+}
+
+.usage-win-t {
+  color: var(--ink);
+}
+
+.usage-pct {
+  color: var(--ink);
+  font-size: 13px;
+}
+
+.usage-track {
+  display: block;
+  width: 100%;
+  height: 6px;
+  margin: 6px 0 4px;
+  background: var(--hairline);
+  border-radius: 3px;
+  overflow: hidden;
+}
+
+.usage-reset,
+.usage-note {
+  margin: 0;
+  font-size: 12px;
+  color: var(--ink2);
+}
+
+.usage-note {
+  margin-top: 8px;
+}
+
+.usage-refreshing {
+  font-weight: 400;
+  text-transform: none;
+  letter-spacing: 0;
+  color: var(--ink2);
+}

@@ -1,0 +1,361 @@
+{
+ "servers": [
+  {
+   "server": {
+    "$schema": "https://static.modelcontextprotocol.io/schemas/2025-09-16/server.schema.json",
+    "name": "ai.smithery/afgong-sqlite-mcp-server",
+    "description": "Explore your Messages SQLite database to browse tables and inspect schemas with ease. Run flexible\u2026",
+    "repository": {
+     "url": "https://github.com/afgong/sqlite-mcp-server",
+     "source": "github",
+     "subfolder": "sqlite-explorer-fastmcp-mcp-server"
+    },
+    "version": "1.16.0",
+    "remotes": [
+     {
+      "type": "streamable-http",
+      "url": "https://server.smithery.ai/@afgong/sqlite-mcp-server/mcp",
+      "headers": [
+       {
+        "description": "Bearer token for Smithery authentication",
+        "value": "Bearer {smithery_api_key}",
+        "name": "Authorization"
+       }
+      ]
+     }
+    ]
+   },
+   "_meta": {
+    "io.modelcontextprotocol.registry/official": {
+     "status": "active",
+     "statusChangedAt": "2025-10-02T21:47:24.293477Z",
+     "publishedAt": "2025-10-02T21:47:24.293477Z",
+     "updatedAt": "2025-10-02T21:47:24.293477Z",
+     "isLatest": true
+    }
+   }
+  },
+  {
+   "server": {
+    "$schema": "https://static.modelcontextprotocol.io/schemas/2025-09-16/server.schema.json",
+    "name": "ai.smithery/wgong-sqlite-mcp-server",
+    "description": "Explore, query, and inspect SQLite databases with ease. List tables, preview results, and view det\u2026",
+    "repository": {
+     "url": "https://github.com/wgong/sqlite-mcp-server",
+     "source": "github",
+     "subfolder": "sqlite-explorer-fastmcp-mcp-server"
+    },
+    "version": "1.16.0",
+    "remotes": [
+     {
+      "type": "streamable-http",
+      "url": "https://server.smithery.ai/@wgong/sqlite-mcp-server/mcp",
+      "headers": [
+       {
+        "description": "Bearer token for Smithery authentication",
+        "value": "Bearer {smithery_api_key}",
+        "name": "Authorization"
+       }
+      ]
+     }
+    ]
+   },
+   "_meta": {
+    "io.modelcontextprotocol.registry/official": {
+     "status": "active",
+     "statusChangedAt": "2025-10-05T01:52:30.252523Z",
+     "publishedAt": "2025-10-05T01:52:30.252523Z",
+     "updatedAt": "2025-10-05T01:52:30.252523Z",
+     "isLatest": true
+    }
+   }
+  },
+  {
+   "server": {
+    "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+    "name": "com.devart/mcp-sqlite",
+    "description": "Schema-aware read/write access to SQLite through Devart dotConnect ADO.NET data provider.",
+    "title": "Devart MCP Server for SQLite (ADO.NET)",
+    "repository": {
+     "url": "https://github.com/devart-ai-connectivity/devart-mcp-server-sqlite",
+     "source": "github"
+    },
+    "version": "1.1.0",
+    "packages": [
+     {
+      "registryType": "nuget",
+      "registryBaseUrl": "https://api.nuget.org/v3/index.json",
+      "identifier": "Devart.Mcp.SQLite",
+      "version": "1.1.0",
+      "transport": {
+       "type": "stdio"
+      },
+      "packageArguments": [
+       {
+        "type": "positional",
+        "value": "run"
+       }
+      ],
+      "environmentVariables": [
+       {
+        "description": "A dotConnect for SQLite connection string.",
+        "isRequired": true,
+        "value": "Data Source={database};License Key={license_key};",
+        "isSecret": true,
+        "variables": {
+         "database": {
+          "description": "Path to the SQLite database file, or :memory: for an in-memory database.",
+          "isRequired": true
+         },
+         "license_key": {
+          "description": "Devart dotConnect for SQLite license key, from the Devart Customer Portal.",
+          "isRequired": true,
+          "isSecret": true
+         }
+        },
+        "name": "DEVART_MCP_SQLITE_CONNECTION"
+       }
+      ]
+     }
+    ]
+   },
+   "_meta": {
+    "io.modelcontextprotocol.registry/official": {
+     "status": "active",
+     "statusChangedAt": "2026-09-23T12:30:36.295839Z",
+     "publishedAt": "2026-09-23T12:30:36.295839Z",
+     "updatedAt": "2026-09-23T12:30:36.295839Z",
+     "isLatest": true
+    }
+   }
+  },
+  {
+   "server": {
+    "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+    "name": "dev.xakpc/sqlite-mcp-sidecar",
+    "description": "Agent-safe MCP sidecar for one live SQLite database: read-only default, bounded writes.",
+    "title": "SQLite MCP Sidecar",
+    "repository": {
+     "url": "https://github.com/xakpc/sqlite-mcp-sidecar",
+     "source": "github"
+    },
+    "version": "0.1.3",
+    "websiteUrl": "https://xakpc.dev",
+    "packages": [
+     {
+      "registryType": "oci",
+      "identifier": "ghcr.io/xakpc/sqlite-mcp-sidecar:0.1.3",
+      "transport": {
+       "type": "streamable-http",
+       "url": "http://localhost:8080/db/mcp",
+       "headers": [
+        {
+         "description": "Bearer token: the value of SQLITE_SIDECAR_TOKEN",
+         "isRequired": true,
+         "value": "Bearer {token}",
+         "isSecret": true,
+         "variables": {
+          "token": {
+           "description": "The deployment token (SQLITE_SIDECAR_TOKEN)",
+           "isRequired": true,
+           "isSecret": true
+          }
+         },
+         "name": "Authorization"
+        }
+       ]
+      },
+      "runtimeArguments": [
+       {
+        "description": "Publish the port on loopback only",
+        "type": "named",
+        "name": "-p",
+        "value": "127.0.0.1:8080:8080"
+       },
+       {
+        "description": "Mount the directory that holds the existing database (must be writable)",
+        "isRequired": true,
+        "variables": {
+         "data_dir": {
+          "description": "Host directory that contains the SQLite file",
+          "isRequired": true,
+          "format": "filepath"
+         }
+        },
+        "type": "named",
+        "name": "-v",
+        "value": "{data_dir}:/data"
+       },
+       {
+        "description": "Read-only root filesystem",
+        "type": "named",
+        "name": "--read-only"
+       },
+       {
+        "description": "Scratch space for SQLite",
+        "type": "named",
+        "name": "--tmpfs",
+        "value": "/tmp"
+       },
+       {
+        "description": "Drop all Linux capabilities",
+        "type": "named",
+        "name": "--cap-drop",
+        "value": "ALL"
+       }
+      ],
+      "environmentVariables": [
+       {
+        "description": "Path of the existing SQLite file inside the container",
+        "isRequired": true,
+        "default": "/data/app.db",
+        "name": "SQLITE_SIDECAR_DB"
+       },
+       {
+        "description": "Deployment bearer token (a long random string)",
+        "isRequired": true,
+        "isSecret": true,
+        "name": "SQLITE_SIDECAR_TOKEN"
+       },
+       {
+        "description": "Permission set: schema, read, write, backup, diagnostics, danger-raw-write",
+        "default": "schema,read",
+        "name": "SQLITE_SIDECAR_PERMISSIONS"
+       }
+      ]
+     }
+    ]
+   },
+   "_meta": {
+    "io.modelcontextprotocol.registry/official": {
+     "status": "active",
+     "statusChangedAt": "2026-10-24T02:51:25.35021Z",
+     "publishedAt": "2026-10-24T02:51:25.35021Z",
+     "updatedAt": "2026-10-24T02:51:25.35021Z",
+     "isLatest": true
+    }
+   }
+  },
+  {
+   "server": {
+    "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+    "name": "io.github.arifulislamat/database-mcp-sqlite",
+    "description": "MCP server for SQLite databases. Read-only by default, row caps, statement timeouts.",
+    "repository": {
+     "url": "https://github.com/arifulislamat/database-mcp",
+     "source": "github"
+    },
+    "version": "0.5.0",
+    "packages": [
+     {
+      "registryType": "npm",
+      "identifier": "@database-mcp/sqlite",
+      "version": "0.5.0",
+      "transport": {
+       "type": "stdio"
+      },
+      "environmentVariables": [
+       {
+        "description": "Path to the SQLite database file",
+        "isRequired": true,
+        "format": "string",
+        "name": "SQLITE_PATH"
+       }
+      ]
+     },
+     {
+      "registryType": "pypi",
+      "identifier": "database-mcp-sqlite",
+      "version": "0.2.0",
+      "runtimeHint": "uvx",
+      "transport": {
+       "type": "stdio"
+      },
+      "environmentVariables": [
+       {
+        "description": "Path to the SQLite database file",
+        "isRequired": true,
+        "format": "string",
+        "name": "SQLITE_PATH"
+       }
+      ]
+     },
+     {
+      "registryType": "cargo",
+      "identifier": "database-mcp-rs-sqlite",
+      "version": "0.1.1",
+      "transport": {
+       "type": "stdio"
+      },
+      "environmentVariables": [
+       {
+        "description": "Path to the SQLite database file",
+        "isRequired": true,
+        "format": "string",
+        "name": "SQLITE_PATH"
+       }
+      ]
+     }
+    ]
+   },
+   "_meta": {
+    "io.modelcontextprotocol.registry/official": {
+     "status": "active",
+     "statusChangedAt": "2026-10-17T09:53:07.587018Z",
+     "publishedAt": "2026-10-17T09:53:07.587018Z",
+     "updatedAt": "2026-10-17T09:53:07.587018Z",
+     "isLatest": true
+    }
+   }
+  },
+  {
+   "server": {
+    "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+    "name": "io.github.cheveguerra/sqlite-local-ai-memory",
+    "description": "100% In-Process Bare-Metal Hybrid Memory Engine & MCP Server for LLMs (SQLite + Int8 Vectors).",
+    "title": "SQLite Local AI Memory",
+    "repository": {
+     "url": "https://github.com/cheveguerra/sqlite-local-ai-memory",
+     "source": "github"
+    },
+    "version": "1.5.3",
+    "packages": [
+     {
+      "registryType": "npm",
+      "identifier": "sqlite-local-ai-memory",
+      "version": "1.5.3",
+      "transport": {
+       "type": "stdio"
+      },
+      "environmentVariables": [
+       {
+        "description": "Google Gemini API key for Out-of-the-Box cloud cognitive agents and embeddings (gemini-2.5-flash-lite & gemini-embedding-001).",
+        "format": "string",
+        "isSecret": true,
+        "name": "GEMINI_API_KEY"
+       },
+       {
+        "description": "Optional custom path to the SQLite database file (defaults to ~/.local-ai-memory/memoria.db).",
+        "format": "string",
+        "name": "SQLITE_MEM_PATH"
+       }
+      ]
+     }
+    ]
+   },
+   "_meta": {
+    "io.modelcontextprotocol.registry/official": {
+     "status": "active",
+     "statusChangedAt": "2026-10-23T20:50:49.559695Z",
+     "publishedAt": "2026-10-23T20:50:49.559695Z",
+     "updatedAt": "2026-10-23T20:50:49.559695Z",
+     "isLatest": true
+    }
+   }
+  }
+ ],
+ "metadata": {
+  "nextCursor": "io.github.cheveguerra/sqlite-local-ai-memory:1.5.3",
+  "count": 6
+ }
+}

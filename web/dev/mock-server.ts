@@ -11,6 +11,8 @@
 //   /error   the turn ends with an error notice
 // After POST /api/auth/logout the session reports signed out until /mock/in.
 
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ServerWebSocket } from "bun";
 import type {
@@ -39,6 +41,8 @@ import type {
   StoredEvent,
   UiEvent,
 } from "../../src/shared/protocol.ts";
+import { BrowseError, Browser, fileResponse } from "../../src/browse.ts";
+import { Marketplace, RegistryClient } from "../../src/mcp/registry.ts";
 import { TerminalManager } from "../../src/terminal/manager.ts";
 import { terminalHandlers, terminalSocketId } from "../../src/terminal/socket.ts";
 import index from "../index.html";
@@ -211,6 +215,8 @@ function newConv(opts: Partial<Conversation> = {}): Conversation {
     thinkingDisplay: "summarized",
     permissionMode: "default",
     cwd: WORKSPACE,
+    mcpServers: null,
+    connectors: null,
     kind: "chat",
     botId: null,
     context: null,
@@ -771,6 +777,11 @@ const mcpList: McpServer[] = [
     tools: [], checkedAt: iso(), createdAt: iso(),
   },
 ];
+// The marketplace mock serves the curated catalog only. The registry client answers with nothing and never touches the network.
+const mockMarketplace = new Marketplace({
+  registry: new RegistryClient({ fetch: (async () => Response.json({ servers: [], metadata: {} })) as unknown as typeof fetch }),
+  runners: () => ({ npx: true, bunx: true, uvx: true }),
+});
 const mcpPending = new Map<string, string>();
 function pushMcp() {
   broadcast({ type: "mcp_servers", servers: mcpList });
@@ -937,14 +948,198 @@ terminals.start();
 const termSockets = terminalHandlers<{ term?: { id: string } }>(terminals);
 const termOff = () => json({ error: "The terminal is turned off." }, 404);
 
+// ---- files agent mock helpers ----
+// The file browser runs the real Browser class over a temp folder that looks like a home folder,
+// so path checks, uploads, and deletes behave as on the server.
+const FILES_HOME = realpathSync(mkdtempSync(join(tmpdir(), "mock-files-")));
+{
+  const w = (rel: string, data: string | Uint8Array) => {
+    mkdirSync(join(FILES_HOME, rel, ".."), { recursive: true });
+    writeFileSync(join(FILES_HOME, rel), data);
+  };
+  const png = Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAAFElEQVR4nGNgYGD4z0AEYBpVOHIUAgCm5QSBtu7mjgAAAABJRU5ErkJggg=="), (c) => c.charCodeAt(0));
+  const pdf = "%PDF-1.1\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 300 120]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>endobj\n4 0 obj<</Length 44>>stream\nBT /F1 18 Tf 20 60 Td (Mock PDF) Tj ET\nendstream endobj\n5 0 obj<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n";
+  w("Documents/manuals/readme.md", "# Router manual\n\nReset the router by holding the **button** for ten seconds.\n\n```sh\nping 192.168.1.1\n```\n\n- Step one\n- Step two\n");
+  w("Documents/manuals/diagram.png", png);
+  w("Documents/manuals/guide.pdf", pdf);
+  w("Documents/taxes/2025.txt", "Total: 1200\n");
+  w("Downloads/archive.zip", Uint8Array.from([0x50, 0x4b, 3, 4, 0, 0, 0, 1, 2, 3]));
+  w("Downloads/logo.svg", '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><circle cx="32" cy="32" r="28" fill="#a23b2a"/></svg>');
+  w("projects/app/src/main.ts", 'import { serve } from "bun";\n\nexport const PORT = 8787;\n\nserve({ port: PORT, fetch: () => new Response("ok") });\n');
+  w("projects/app/src/config.py", 'import os\n\nPORT = int(os.environ.get("PORT", "8787"))\n');
+  w("projects/app/package.json", '{\n  "name": "app",\n  "scripts": { "dev": "bun run src/main.ts" }\n}\n');
+  w("projects/app/big.log", "line of log output that repeats\n".repeat(45_000));
+  w("projects/homelab/compose/stack.yml", "services:\n  web:\n    image: caddy:2\n    ports:\n      - 443:443\n");
+  w("projects/a-folder-with-a-rather-long-name-for-wrapping/a-file-with-a-rather-long-name-that-should-be-cut-off.txt", "long\n");
+  for (let i = 1; i <= 30; i++) w(`projects/scratch/note-${String(i).padStart(2, "0")}.txt`, `Note ${i}\n`);
+  w(".config/fish/config.fish", "set -x EDITOR vim\n");
+  w(".ssh/id_ed25519", "secret");
+  w(".profile-hidden-note", "hidden file\n");
+  w("claude-bot/workspace/notes/todo.md", "- [ ] Try the file browser\n");
+  mkdirSync(join(FILES_HOME, "claude-bot", "data"), { recursive: true });
+  mkdirSync(join(FILES_HOME, "claude-bot", "src"), { recursive: true });
+}
+const filesBrowser = new Browser({
+  homeDir: FILES_HOME,
+  repoDir: join(FILES_HOME, "claude-bot"),
+  dataDir: join(FILES_HOME, "claude-bot", "data"),
+  workspaceDir: join(FILES_HOME, "claude-bot", "workspace"),
+});
+/** Runs a Browser call and maps its errors to JSON responses. */
+function filesCall(run: () => Response | Promise<Response>): Response | Promise<Response> {
+  if (!authed()) return unauth();
+  const fail = (err: unknown) => {
+    if (err instanceof BrowseError) return json({ error: err.message }, err.status);
+    throw err;
+  };
+  try {
+    const out = run();
+    return out instanceof Promise ? out.catch(fail) : out;
+  } catch (err) {
+    return fail(err);
+  }
+}
+
 const server = Bun.serve({
   port: PORT,
   development: false, // dev mode injects an inline HMR script that the CSP blocks
   routes: {
     // ---- deletion/MCP agent mock routes ----
+    "/api/conversations/:id": {
+      PATCH: async (req) => {
+        if (!authed()) return unauth();
+        const c = convs.get(req.params.id);
+        if (!c) return json({ error: "Not found" }, 404);
+        const b = await body<{ title?: string; pinned?: boolean; archived?: boolean; cwd?: string; mcpServers?: string[] | null; connectors?: ConnectorId[] | null }>(req);
+        if (b.mcpServers !== undefined || b.connectors !== undefined) {
+          if (c.kind !== "chat") return json({ error: "A bot's tools come from the bot. Change them on the bot page." }, 400);
+          if (c.state !== "idle") return json({ error: "Stop the current turn first." }, 400);
+          if ((b.mcpServers ?? []).some((id) => !mcpList.some((m) => m.id === id))) return json({ error: "One of those MCP servers doesn't exist." }, 400);
+          if (b.mcpServers !== undefined) c.mcpServers = b.mcpServers;
+          if (b.connectors !== undefined) c.connectors = b.connectors;
+          c.live = false;
+        }
+        if (typeof b.cwd === "string" && b.cwd !== c.cwd) {
+          const err = folderError(b.cwd);
+          if (err) return json({ error: err }, 400);
+          if (c.state !== "idle") return json({ error: "Stop the running turn before you change the folder." }, 400);
+          const from = c.cwd;
+          c.cwd = b.cwd;
+          rememberFolder(b.cwd);
+          emit(c.id, { kind: "cwd_changed", from, to: b.cwd });
+        }
+        if (typeof b.title === "string") c.title = b.title;
+        if (typeof b.pinned === "boolean") c.pinned = b.pinned;
+        if (typeof b.archived === "boolean") c.archived = b.archived;
+        touch(c);
+        return json(c);
+      },
+      DELETE: (req) => {
+        if (!authed()) return unauth();
+        const c = convs.get(req.params.id);
+        if (!c) return json({ error: "That conversation doesn't exist." }, 400);
+        if (c.kind === "bot") return json({ error: "A bot's main thread can't be deleted. Reset the thread, or delete the bot." }, 400);
+        convs.delete(c.id);
+        logs.delete(c.id);
+        broadcast({ type: "conversation_deleted", conversationId: c.id });
+        return json({ ok: true });
+      },
+    },
     // ---- files agent mock routes ----
+    "/api/browse": {
+      GET: (req) => filesCall(() => json(filesBrowser.list(new URL(req.url).searchParams.get("path") || FILES_HOME))),
+      DELETE: (req) =>
+        filesCall(() => {
+          const q = new URL(req.url).searchParams;
+          filesBrowser.remove(q.get("path"), q.get("recursive") === "1");
+          return json({ ok: true });
+        }),
+    },
+    "/api/browse/file": (req) =>
+      filesCall(() => {
+        const q = new URL(req.url).searchParams;
+        return fileResponse(filesBrowser.file(q.get("path")), q.get("download") === "1");
+      }),
+    "/api/browse/upload": {
+      POST: (req) =>
+        filesCall(async () => {
+          const q = new URL(req.url).searchParams;
+          const file = (await req.formData()).get("file");
+          if (!(file instanceof File)) return json({ error: 'The form needs a "file" field.' }, 400);
+          return json(await filesBrowser.upload(q.get("path"), file, q.get("overwrite") === "1"));
+        }),
+    },
+    "/api/browse/mkdir": {
+      POST: (req) => filesCall(async () => json(filesBrowser.mkdir((await body<{ path: string }>(req)).path), 201)),
+    },
+    "/api/browse/rename": {
+      POST: (req) =>
+        filesCall(async () => {
+          const b = await body<{ path: string; name: string }>(req);
+          return json(filesBrowser.rename(b.path, b.name));
+        }),
+    },
     // ---- marketplace agent mock routes ----
+    "/api/mcp-marketplace": (req) => {
+      const q = new URL(req.url).searchParams;
+      return mockMarketplace.search({ q: q.get("q") ?? "", category: q.get("category") ?? undefined, cursor: q.get("cursor") }).then((r) => json(r));
+    },
     // ---- homepage agent mock routes ----
+    "/api/home": {
+      GET: () => {
+        if (!authed()) return unauth();
+        type Home = import("../../src/shared/protocol.ts").HomeStats;
+        // A believable two weeks: quiet weekends, one busy day, today partly done.
+        const shape = [4, 9, 12, 7, 0, 2, 11, 15, 8, 6, 3, 0, 5, 7];
+        const daily: Home["activity"]["daily"] = shape.map((turns, i) => {
+          const d = new Date(Date.now() - (shape.length - 1 - i) * 86_400_000);
+          return { date: d.toISOString().slice(0, 10), turns, costUsd: turns * 0.037 };
+        });
+        const sum = (list: typeof daily) => ({
+          turns: list.reduce((n, d) => n + d.turns, 0),
+          costUsd: list.reduce((n, d) => n + d.costUsd, 0),
+          inputTokens: list.reduce((n, d) => n + d.turns * 41_000, 0),
+          outputTokens: list.reduce((n, d) => n + d.turns * 3_200, 0),
+        });
+        const chats = [...convs.values()].filter((c) => c.kind === "chat");
+        const botRoutines = bots.flatMap((b) => b.routines.map((r) => ({ b, r })));
+        const stats: Home = {
+          generatedAt: iso(),
+          counts: {
+            chats: { active: chats.filter((c) => !c.archived).length, archived: chats.filter((c) => c.archived).length },
+            bots: { total: bots.length, paused: bots.filter((b) => b.paused).length },
+            routines: { enabled: botRoutines.filter((x) => x.r.enabled).length, total: botRoutines.length },
+            connectors: connectors.filter((c) => c.status === "connected").length,
+            mcpServers: { total: mcpList.length, working: mcpList.filter((s) => s.enabled && s.status === "ok").length },
+          },
+          activity: { today: sum(daily.slice(-1)), last7Days: sum(daily.slice(-7)), last30Days: { ...sum(daily), turns: sum(daily).turns + 61, costUsd: sum(daily).costUsd + 2.4 }, daily },
+          recentChats: chats
+            .filter((c) => !c.archived)
+            .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+            .slice(0, 5)
+            .map((c) => ({ id: c.id, title: c.title, state: c.state, account: c.account, pinned: c.pinned, updatedAt: c.updatedAt })),
+          recentReports: bots.flatMap((b) => b.reports.map((r) => ({ id: r.id, botId: b.id, botName: b.name, conversationId: r.conversationId, title: r.title, level: r.level, createdAt: r.createdAt }))).slice(0, 5),
+          upcomingRoutines: botRoutines
+            .filter((x) => x.r.enabled && x.r.nextRunAt && !x.b.paused)
+            .sort((a, b) => a.r.nextRunAt!.localeCompare(b.r.nextRunAt!))
+            .slice(0, 5)
+            .map(({ b, r }) => ({ routineId: r.id, routineName: r.name, botId: b.id, botName: b.name, nextRunAt: r.nextRunAt! })),
+          pendingApprovals: [...approvals.values()].filter((a) => a.status === "pending").length,
+          runningTurns: chats.filter((c) => c.state === "running" || c.state === "waiting_approval").length,
+          liveQueries: 1,
+          maxLiveQueries: 4,
+          accounts,
+          server: {
+            version: "0.1.0",
+            uptimeSeconds: Math.round(process.uptime()) + 3 * 86_400 + 4 * 3600,
+            workspaceDir: WORKSPACE,
+            timeZone: "Asia/Kolkata",
+            disk: { freeBytes: 412 * 1024 ** 3, totalBytes: 930 * 1024 ** 3 },
+          },
+        };
+        return json(stats);
+      },
+    },
     // The HTML bundle route can't carry headers, so serve it at /__html and
     // re-send it from / and /enroll with the production CSP.
     "/__html": index,
@@ -971,28 +1166,6 @@ const server = Bun.serve({
         if (err) return json({ error: err }, 400);
         const c = newConv({ model: b.model ?? "sonnet", account: b.account ?? "personal", effort: b.effort ?? null, thinkingDisplay: b.thinkingDisplay ?? "summarized", cwd: b.cwd ?? last ?? WORKSPACE });
         rememberFolder(c.cwd);
-        return json(c);
-      },
-    },
-    "/api/conversations/:id": {
-      PATCH: async (req) => {
-        if (!authed()) return unauth();
-        const c = convs.get(req.params.id);
-        if (!c) return json({ error: "Not found" }, 404);
-        const b = await body<{ title?: string; pinned?: boolean; archived?: boolean; cwd?: string }>(req);
-        if (typeof b.cwd === "string" && b.cwd !== c.cwd) {
-          const err = folderError(b.cwd);
-          if (err) return json({ error: err }, 400);
-          if (c.state !== "idle") return json({ error: "Stop the running turn before you change the folder." }, 400);
-          const from = c.cwd;
-          c.cwd = b.cwd;
-          rememberFolder(b.cwd);
-          emit(c.id, { kind: "cwd_changed", from, to: b.cwd });
-        }
-        if (typeof b.title === "string") c.title = b.title;
-        if (typeof b.pinned === "boolean") c.pinned = b.pinned;
-        if (typeof b.archived === "boolean") c.archived = b.archived;
-        touch(c);
         return json(c);
       },
     },
