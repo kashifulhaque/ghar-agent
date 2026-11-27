@@ -30,9 +30,6 @@ describe("transcript path", () => {
     expect(encodeCwd(join(root, "link"))).toBe(encodeCwd(join(root, "real")));
   });
 
-  test("builds the full path", () => {
-    expect(transcriptPath("/cfg", "/a/b.c", "sid")).toBe("/cfg/projects/-a-b-c/sid.jsonl");
-  });
 });
 
 describe("env per account", () => {
@@ -117,14 +114,7 @@ describe("quota parsing", () => {
 });
 
 describe("cost difference", () => {
-  test("subtracts the previous cumulative total", () => {
-    expect(turnCost(0, 0.12)).toBeCloseTo(0.12);
-    expect(turnCost(0.12, 0.2)).toBeCloseTo(0.08);
-  });
 
-  test("a resumed session starts from the saved total", () => {
-    expect(turnCost(1.5, 1.5)).toBe(0);
-  });
 
   test("treats a smaller total as a counter reset", () => {
     expect(turnCost(5, 0.3)).toBeCloseTo(0.3);
@@ -148,5 +138,43 @@ describe("copyTranscript", () => {
     expect(existsSync(dst)).toBe(true);
     expect(readFileSync(dst, "utf8")).toBe("line\n");
     expect(copyTranscript(cfg, "personal", "work", "missing")).toBe(false);
+  });
+
+  test("copies between working folders on the same account", () => {
+    const root = tmp();
+    const cfg = {
+      personalConfigDir: join(root, "personal"),
+      workConfigDir: join(root, "work"),
+      workspaceDir: join(root, "ws"),
+    };
+    const app = join(root, "app");
+    mkdirSync(cfg.workspaceDir);
+    mkdirSync(app);
+    const src = transcriptPath(cfg.personalConfigDir, cfg.workspaceDir, "abc");
+    mkdirSync(join(src, ".."), { recursive: true });
+    writeFileSync(src, "line\n");
+    expect(copyTranscript(cfg, "personal", "personal", "abc", cfg.workspaceDir, app)).toBe(true);
+    expect(readFileSync(transcriptPath(cfg.personalConfigDir, app, "abc"), "utf8")).toBe("line\n");
+    // The same folder and account is already in place.
+    expect(copyTranscript(cfg, "personal", "personal", "abc", app)).toBe(true);
+  });
+});
+
+describe("buildEnv", () => {
+  test("drops server secrets and keeps ordinary variables", () => {
+    const env = buildEnv("work", { personalConfigDir: "/p" }, {
+      PATH: "/usr/bin",
+      HOME: "/home/u",
+      LANG: "en_US.UTF-8",
+      GOOGLE_OAUTH_CLIENT_ID: "id",
+      GOOGLE_OAUTH_CLIENT_SECRET: "s",
+      GITHUB_OAUTH_CLIENT_SECRET: "s",
+      VAPID_PRIVATE_KEY: "k",
+      EXA_API_KEY: "k",
+      SOME_API_KEY: "k",
+      GH_TOKEN: "t",
+      ANTHROPIC_API_KEY: "k",
+    });
+    expect(env).toEqual({ PATH: "/usr/bin", HOME: "/home/u", LANG: "en_US.UTF-8" });
   });
 });

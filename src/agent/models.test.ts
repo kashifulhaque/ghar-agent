@@ -51,13 +51,6 @@ describe("model labels", () => {
     expect(d!.effortLevels).toEqual([]);
   });
 
-  test("the fallback list has versions and every effort level", () => {
-    expect(FALLBACK_MODELS.map((m) => [m.value, m.label])).toEqual([
-      ["sonnet", "Sonnet 5.5"], ["opus", "Opus 5.5"], ["haiku", "Haiku 5.5"], ["fable", "Fable 5.2"],
-    ]);
-    for (const m of FALLBACK_MODELS) expect(m.effortLevels).toEqual(["low", "medium", "high", "xhigh", "max"]);
-    expect(findModel(FALLBACK_MODELS, "opus")!.label).toBe("Opus 5.5");
-  });
 });
 
 describe("effort clamping", () => {

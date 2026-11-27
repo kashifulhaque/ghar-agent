@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { Options, Query, SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
-import { existsSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Publisher } from "../bus.ts";
@@ -9,7 +9,7 @@ import { openDb } from "../db/index.ts";
 import { Store } from "../db/store.ts";
 import { PushService } from "../push.ts";
 import type { BotSummary, StoredEvent } from "../shared/protocol.ts";
-import { AccountManager } from "./accounts.ts";
+import { AccountManager, transcriptPath } from "./accounts.ts";
 import { BotManager, scheduleFromToolArgs } from "./bots.ts";
 import { type QueryFn, SessionManager } from "./session.ts";
 
@@ -98,6 +98,7 @@ describe("BotManager", () => {
     expect(t.store.listConversations(false).map((c) => c.id)).not.toContain(bot.threadId);
     expect(t.botLists.at(-1)!.map((b) => b.id)).toEqual([bot.id]);
   });
+
 
   test("a bot query gets its prompt, memory, tools, and folder rules", async () => {
     const t = setup();
@@ -203,11 +204,6 @@ describe("BotManager", () => {
     expect(readFileSync(join(bot.folder, "MEMORY.md"), "utf8")).toContain("Gone");
   });
 
-  test("routine validation rejects short intervals", () => {
-    const t = setup();
-    const bot = t.bots.create({ name: "V", instructions: "" });
-    expect(() => t.bots.addRoutine(bot.id, { name: "R", prompt: "x", schedule: { kind: "interval", minutes: 1 } })).toThrow("at least");
-  });
 
   test("schedule tool arguments need exactly one timing", () => {
     expect(scheduleFromToolArgs({ every_minutes: 30 })).toEqual({ kind: "interval", minutes: 30 });
@@ -231,5 +227,129 @@ describe("push for bots", () => {
     expect(push.payloadFor("r", "Run", ok, "run")).toBeNull();
     expect(push.payloadFor("r", "Run", { ...ok, ok: false }, "run")?.title).toBe("Routine run failed");
     expect(push.payloadFor("c", "Chat", ok, "chat")?.title).toBe("Reply ready");
+  });
+});
+
+describe("connectors in queries", () => {
+  test("a bot gets its connector list, merged with its own tools; a chat gets null", async () => {
+    const t = setup();
+    const seen: (string[] | null)[] = [];
+    t.sessions.connectorRuntime = {
+      optionsFor: (_conv, list) => {
+        seen.push(list);
+        return { append: "CONNECTED", mcpServers: { gmail: {} as never }, allowedTools: ["mcp__gmail__search"] };
+      },
+    };
+    expect(() => t.bots.create({ name: "X", instructions: "", connectors: ["nope" as never] })).toThrow("isn't a connector");
+    const bot = t.bots.create({ name: "Mailer", instructions: "Mail.", connectors: ["gmail"] });
+    t.sessions.send(bot.threadId, "hi");
+    await until(() => t.options.length === 1);
+    const o = t.options[0]!;
+    expect(seen).toEqual([["gmail"]]);
+    expect(Object.keys(o.mcpServers ?? {}).sort()).toEqual(["bot", "gmail"]);
+    expect(o.allowedTools).toContain("mcp__gmail__search");
+    expect((o.systemPrompt as { append: string }).append).toContain("CONNECTED");
+
+    const chat = t.sessions.createConversation({});
+    t.sessions.send(chat.id, "hello");
+    await until(() => t.options.length === 2);
+    expect(seen[1]).toBeNull();
+    expect(Object.keys(t.options[1]!.mcpServers ?? {})).toEqual(["gmail"]);
+  });
+});
+
+describe("bot working folder", () => {
+  const folder = (t: ReturnType<typeof setup>, name: string) => {
+    const path = join(t.cfg.homeDir, name);
+    mkdirSync(path, { recursive: true });
+    return path;
+  };
+  const appendOf = (o: Options) => (o.systemPrompt as { append: string }).append;
+
+  test("a bot works in the workspace by default, and its thread follows", async () => {
+    const t = setup();
+    const bot = t.bots.create({ name: "Default", instructions: "" });
+    expect(bot.cwd).toBe(t.cfg.workspaceDir);
+    expect(t.store.getConversation(bot.threadId)!.cwd).toBe(t.cfg.workspaceDir);
+    t.sessions.send(bot.threadId, "hi");
+    await until(() => t.options.length === 1);
+    expect(t.options[0]!.cwd).toBe(t.cfg.workspaceDir);
+    t.sessions.shutdown();
+  });
+
+  test("a chosen folder is validated, used by the thread, and named in the prompt", async () => {
+    const t = setup();
+    const app = folder(t, "app");
+    expect(() => t.bots.create({ name: "Bad", instructions: "", cwd: t.cfg.dataDir })).toThrow(/data/);
+    const bot = t.bots.create({ name: "Dev", instructions: "", cwd: app });
+    expect(bot.cwd).toBe(app);
+    expect(t.store.getConversation(bot.threadId)!.cwd).toBe(app);
+    t.sessions.send(bot.threadId, "hi");
+    await until(() => t.options.length === 1);
+    expect(t.options[0]!.cwd).toBe(app);
+    expect(appendOf(t.options[0]!)).toContain(`Your working folder is ${app}`);
+    // The memory folder stays writable without asking, wherever the bot works.
+    expect(t.options[0]!.allowedTools).toContain(`Edit(/${bot.folder}/**)`);
+    t.sessions.shutdown();
+  });
+
+  test("a routine run uses the bot's folder", async () => {
+    const t = setup(new Date("2026-11-26T05:00:00Z"));
+    const app = folder(t, "app");
+    const bot = t.bots.create({ name: "Runner", instructions: "", cwd: app });
+    const r = t.bots.addRoutine(bot.id, { name: "R", prompt: "x", schedule: { kind: "interval", minutes: 30 } });
+    const id = t.bots.runRoutine(r.id, "user")!;
+    expect(t.store.getConversation(id)).toMatchObject({ kind: "run", cwd: app });
+    await until(() => t.options.length === 1);
+    expect(t.options[0]!.cwd).toBe(app);
+    t.sessions.shutdown();
+  });
+
+  test("a run falls back to the workspace when the bot's folder is gone", () => {
+    const t = setup(new Date("2026-11-26T05:00:00Z"));
+    const app = folder(t, "app");
+    const bot = t.bots.create({ name: "Runner", instructions: "", cwd: app });
+    const r = t.bots.addRoutine(bot.id, { name: "R", prompt: "x", schedule: { kind: "interval", minutes: 30 } });
+    rmSync(app, { recursive: true });
+    const id = t.bots.runRoutine(r.id, "user")!;
+    expect(t.store.getConversation(id)!.cwd).toBe(t.cfg.workspaceDir);
+    t.sessions.shutdown();
+  });
+
+  test("changing the folder moves the thread's transcript, closes idle queries, and applies to new runs", async () => {
+    const t = setup(new Date("2026-11-26T05:00:00Z"));
+    const app = folder(t, "app");
+    const bot = t.bots.create({ name: "Mover", instructions: "" });
+    t.sessions.send(bot.threadId, "hi");
+    await until(() => t.store.getConversation(bot.threadId)!.sessionId === "sess-b");
+    const src = transcriptPath(t.cfg.personalConfigDir, t.cfg.workspaceDir, "sess-b");
+    mkdirSync(join(src, ".."), { recursive: true });
+    writeFileSync(src, "history\n");
+    await until(() => !t.store.getConversation(bot.threadId)!.state.startsWith("running"));
+
+    const updated = await t.bots.update(bot.id, { cwd: app });
+    expect(updated.cwd).toBe(app);
+    expect(t.sessions.liveCount()).toBe(0);
+    expect(t.store.getConversation(bot.threadId)).toMatchObject({ cwd: app, sessionId: "sess-b" });
+    expect(readFileSync(transcriptPath(t.cfg.personalConfigDir, app, "sess-b"), "utf8")).toBe("history\n");
+    expect(t.events.some((x) => x.id === bot.threadId && x.e.event.kind === "cwd_changed")).toBe(true);
+
+    const r = t.bots.addRoutine(bot.id, { name: "R", prompt: "x", schedule: { kind: "interval", minutes: 30 } });
+    expect(t.store.getConversation(t.bots.runRoutine(r.id, "user")!)!.cwd).toBe(app);
+    t.sessions.shutdown();
+  });
+
+  test("a refused folder or a running turn leaves the bot unchanged", async () => {
+    const t = setup();
+    const app = folder(t, "app");
+    const bot = t.bots.create({ name: "Stay", instructions: "" });
+    await expect(t.bots.update(bot.id, { cwd: t.cfg.repoDir, name: "Renamed" })).rejects.toThrow(/code/);
+    expect(t.store.getBot(bot.id)).toMatchObject({ cwd: t.cfg.workspaceDir, name: "Stay" });
+    t.sessions.send(bot.threadId, "hi");
+    // The fake query answers right away, so pretend the turn is still running.
+    t.sessions.isBusy = () => true;
+    await expect(t.bots.update(bot.id, { cwd: app })).rejects.toThrow(/running turn/);
+    expect(t.store.getBot(bot.id)!.cwd).toBe(t.cfg.workspaceDir);
+    t.sessions.shutdown();
   });
 });

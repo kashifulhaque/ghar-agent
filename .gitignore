@@ -7,6 +7,8 @@ data/
 *.sqlite-*
 .env
 .env.*
+# OAuth client files downloaded from Google Cloud.
+client_secret_*.json
 
 # The bot's working folder; only its instructions are tracked.
 workspace/*

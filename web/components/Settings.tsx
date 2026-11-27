@@ -1,6 +1,8 @@
 import { useEffect, useState } from "preact/hooks";
 import { disablePush, enablePush, pushState, type PushState } from "../lib/push.ts";
-import { settingsOpen, signOut } from "../lib/store.ts";
+import { connectorsState, mcpServers, openConnectors, openMcp, openTerminal, settingsOpen, signOut } from "../lib/store.ts";
+import { terminalEnabled, terminalList } from "../lib/terminal.ts";
+import { Icon } from "./Icon.tsx";
 import { bumpTheme } from "../lib/theme.ts";
 import { Sheet } from "./Sheet.tsx";
 
@@ -34,6 +36,40 @@ const PUSH_NOTE: Record<PushState, string> = {
   on: "On. You'll hear about approvals and finished turns when the app is closed.",
   unavailable: "The server has no push keys set up yet.",
 };
+
+const count = (n: number, one: string, none: string) => (n === 0 ? none : `${n} ${one}`);
+
+function Integrations() {
+  const connected = connectorsState.value.connectors.filter((c) => c.status === "connected").length;
+  const servers = mcpServers.value.length;
+  const running = terminalList.value.filter((t) => t.alive).length;
+  const go = (open: () => void) => () => {
+    settingsOpen.value = false;
+    open();
+  };
+  const rows: { icon: string; name: string; status: string; open: () => void }[] = [
+    { icon: "link", name: "Connectors", status: count(connected, "connected", "None connected"), open: () => openConnectors() },
+    { icon: "plug", name: "MCP servers", status: count(servers, servers === 1 ? "server" : "servers", "None added"), open: () => openMcp() },
+  ];
+  if (terminalEnabled.value) rows.push({ icon: "terminal", name: "Terminal", status: count(running, "running", "None running"), open: () => openTerminal() });
+  return (
+    <section class="set">
+      <p class="eyebrow">Integrations</p>
+      <ul class="set-links">
+        {rows.map((r) => (
+          <li key={r.name}>
+            <button type="button" class="set-link" onClick={go(r.open)}>
+              <Icon name={r.icon} size={18} />
+              <span class="set-link-t">{r.name}</span>
+              <span class="set-link-s mono">{r.status}</span>
+              <Icon name="right" size={14} />
+            </button>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
 
 export function Settings() {
   const [theme, setT] = useState<Theme>(getTheme);
@@ -89,6 +125,8 @@ export function Settings() {
           </p>
         )}
       </section>
+
+      <Integrations />
 
       <section class="set">
         <p class="eyebrow">Appearance</p>

@@ -7,8 +7,18 @@ import type { Account, AccountState, QuotaWindow } from "../shared/protocol.ts";
 export const ACCOUNTS: readonly Account[] = ["personal", "work"];
 const LABELS: Record<Account, string> = { personal: "Personal", work: "Work" };
 
-// These variables would override the subscription login, so they never reach Claude Code.
-const STRIPPED_ENV = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR"];
+// The first four variables would override the subscription login. The rest are server secrets that
+// only in-process code uses. None of them reach Claude Code or the agent's Bash.
+const STRIPPED_ENV = [
+  "ANTHROPIC_API_KEY",
+  "ANTHROPIC_AUTH_TOKEN",
+  "CLAUDE_CODE_OAUTH_TOKEN",
+  "CLAUDE_CONFIG_DIR",
+  "EXA_API_KEY",
+];
+
+// Server secrets by name pattern: OAuth client secrets, VAPID keys, and any other key or token.
+const SECRET_ENV = /(^|_)(SECRET|PRIVATE_KEY|API_KEY|TOKEN)(_|$)|^(GOOGLE|GITHUB)_OAUTH_|^VAPID_/;
 
 type Env = Record<string, string | undefined>;
 
@@ -24,6 +34,7 @@ export function buildEnv(
 ): Env {
   const env: Env = { ...base };
   for (const key of STRIPPED_ENV) delete env[key];
+  for (const key of Object.keys(env)) if (SECRET_ENV.test(key)) delete env[key];
   if (account === "personal") env.CLAUDE_CONFIG_DIR = cfg.personalConfigDir;
   return env;
 }
@@ -43,16 +54,23 @@ export function transcriptPath(configDir: string, cwd: string, sessionId: string
   return join(configDir, "projects", encodeCwd(cwd), `${sessionId}.jsonl`);
 }
 
-/** Copies a session transcript between accounts. Returns false when the source doesn't exist. */
+/**
+ * Copies a session transcript between accounts, between working folders, or both. Claude Code keeps a
+ * transcript in a project folder named after the working folder, so a session resumes only where its
+ * transcript is. The folders default to the workspace. Returns false when the source doesn't exist.
+ */
 export function copyTranscript(
   cfg: Pick<Config, "personalConfigDir" | "workConfigDir" | "workspaceDir">,
   from: Account,
   to: Account,
   sessionId: string,
+  fromCwd: string = cfg.workspaceDir,
+  toCwd: string = fromCwd,
 ): boolean {
-  const source = transcriptPath(configDirFor(from, cfg), cfg.workspaceDir, sessionId);
-  const target = transcriptPath(configDirFor(to, cfg), cfg.workspaceDir, sessionId);
+  const source = transcriptPath(configDirFor(from, cfg), fromCwd, sessionId);
+  const target = transcriptPath(configDirFor(to, cfg), toCwd, sessionId);
   if (!existsSync(source)) return false;
+  if (source === target) return true;
   mkdirSync(dirname(target), { recursive: true });
   copyFileSync(source, target);
   return true;

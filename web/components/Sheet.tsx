@@ -19,7 +19,10 @@ export function Sheet({
     const prev = document.activeElement as HTMLElement | null;
     ref.current?.focus();
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key !== "Escape") return;
+      // With sheets stacked, Escape closes only the top one.
+      const roots = document.querySelectorAll(".sheet-root");
+      if (roots[roots.length - 1] === ref.current?.closest(".sheet-root")) onClose();
     };
     document.addEventListener("keydown", onKey);
     return () => {

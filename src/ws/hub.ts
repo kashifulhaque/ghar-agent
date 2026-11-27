@@ -10,12 +10,19 @@ import { originAllowed } from "../http/security.ts";
 import { log, logError } from "../log.ts";
 import type { PushService } from "../push.ts";
 import type { BotManager } from "../agent/bots.ts";
-import type { AccountState, BotSummary, ClientMessage, Conversation, ServerMessage, StoredEvent } from "../shared/protocol.ts";
+import type { ConnectorManager } from "../connectors/manager.ts";
+import type { McpManager } from "../mcp/manager.ts";
+import type { TerminalManager } from "../terminal/manager.ts";
+import type { TermSocketData } from "../terminal/socket.ts";
+import type { TerminalSession } from "../shared/protocol.ts";
+import type { AccountState, BotSummary, ClientMessage, ConnectorsState, Conversation, McpServer, ServerMessage, StoredEvent } from "../shared/protocol.ts";
 
 export interface WsData {
   subs: Set<string>;
   /** Conversations whose stored events are still being sent. The value is the last sent seq. */
   replays: Map<string, number>;
+  /** Set on terminal sockets, which the terminal handlers own. */
+  term?: TermSocketData;
 }
 
 export const MAX_PAYLOAD_BYTES = 256 * 1024;
@@ -70,6 +77,9 @@ export interface HubDeps {
   accounts: AccountManager;
   push: PushService;
   bots?: BotManager;
+  connectors?: ConnectorManager;
+  mcp?: McpManager;
+  terminals?: TerminalManager;
 }
 
 /** Owns every browser socket. It receives publications from the agent runtime and fans them out. */
@@ -97,6 +107,9 @@ export class Hub implements Publisher {
       this.send(ws, { type: "ready", serverTime: new Date().toISOString() });
       this.send(ws, { type: "accounts", accounts: this.deps.accounts.list() });
       if (this.deps.bots) this.send(ws, { type: "bots", bots: this.deps.bots.list() });
+      if (this.deps.connectors) this.send(ws, { type: "connectors", state: this.deps.connectors.state() });
+      if (this.deps.mcp) this.send(ws, { type: "mcp_servers", servers: this.deps.mcp.list() });
+      if (this.deps.terminals?.enabled) this.send(ws, { type: "terminals", terminals: this.deps.terminals.list() });
     },
     close: (ws) => {
       this.sockets.delete(ws);
@@ -257,6 +270,18 @@ export class Hub implements Publisher {
 
   bots(bots: BotSummary[]): void {
     this.broadcast({ type: "bots", bots });
+  }
+
+  connectors(state: ConnectorsState): void {
+    this.broadcast({ type: "connectors", state });
+  }
+
+  mcpServers(servers: McpServer[]): void {
+    this.broadcast({ type: "mcp_servers", servers });
+  }
+
+  terminals(terminals: TerminalSession[]): void {
+    this.broadcast({ type: "terminals", terminals });
   }
 
   error(message: string, conversationId?: string): void {

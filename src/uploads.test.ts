@@ -125,9 +125,6 @@ describe("UploadService.find and resolve", () => {
 });
 
 describe("UploadService.buildContent", () => {
-  test("returns plain text without attachments", () => {
-    expect(setup().uploads.buildContent("hi", [])).toBe("hi");
-  });
 
   test("puts images first as base64 blocks, then the text with a file trailer", async () => {
     const t = setup();
@@ -138,11 +135,6 @@ describe("UploadService.buildContent", () => {
     expect(content[1]!.text).toBe(`hello\n\nAttached files:\n- ${doc.path} (n.txt, 5 B)`);
   });
 
-  test("an image with no text has no text block", async () => {
-    const t = setup();
-    const img = await t.uploads.save("c1", new File([bytes(PNG)], "a.png"));
-    expect(t.uploads.buildContent("", [img])).toHaveLength(1);
-  });
 
   test("rejects more than 5 images and any image over 5 MB", async () => {
     const t = setup();

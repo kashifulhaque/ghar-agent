@@ -4,10 +4,16 @@ import { z } from "zod";
 import { AccountManager } from "./agent/accounts.ts";
 import { BotManager } from "./agent/bots.ts";
 import { buildDeniedTest, FileIndex } from "./files.ts";
+import { listFolders } from "./folders.ts";
 import { MAX_UPLOAD_BYTES } from "./uploads.ts";
 import { type QueryFn, SessionManager, UserError } from "./agent/session.ts";
 import { Auth, AuthError, RateLimiter } from "./auth/passkey.ts";
 import { Bus } from "./bus.ts";
+import { loadConnectorKey } from "./connectors/crypto.ts";
+import { PRIVACY_HTML, TERMS_HTML } from "./http/legal.ts";
+import { ConnectorManager } from "./connectors/manager.ts";
+import { CONNECTORS } from "./connectors/registry.ts";
+import { McpManager } from "./mcp/manager.ts";
 import { type Config, loadConfig } from "./config.ts";
 import { openDb } from "./db/index.ts";
 import { Store } from "./db/store.ts";
@@ -16,6 +22,8 @@ import { log, logError } from "./log.ts";
 import { PushService } from "./push.ts";
 import type { Account, Health } from "./shared/protocol.ts";
 import { Hub, type WsData } from "./ws/hub.ts";
+import { TerminalManager } from "./terminal/manager.ts";
+import { terminalHandlers, terminalSocketId, upgradeTerminal } from "./terminal/socket.ts";
 
 const repoRoot = resolve(import.meta.dir, "..");
 
@@ -55,14 +63,34 @@ const scheduleSchema = z.discriminatedUnion("kind", [
   }),
   z.object({ kind: z.literal("once"), at: z.string().max(40) }),
 ]);
+const connectorIdSchema = z.enum(["gmail", "gcalendar", "gdrive", "github"]);
+const providerSchema = z.enum(["google", "github"]);
+const mcpMap = z.record(z.string().min(1).max(100), z.string().max(4000).nullable());
+const mcpFields = {
+  label: z.string().trim().min(1).max(60),
+  name: z.string().trim().max(40).optional(),
+  transport: z.enum(["http", "sse", "stdio"]),
+  url: z.string().trim().max(2000).optional(),
+  command: z.string().trim().max(1000).optional(),
+  args: z.array(z.string().max(2000)).max(50).optional(),
+  auth: z.enum(["none", "headers", "oauth"]).optional(),
+  headers: mcpMap.optional(),
+  env: mcpMap.optional(),
+  enabledInChats: z.boolean().optional(),
+  enabled: z.boolean().optional(),
+};
 const botFields = {
   name: z.string().trim().min(1).max(60),
+  avatar: z.string().trim().min(1).max(64).optional(),
   instructions: z.string().max(20_000),
   account: accountSchema.optional(),
   model: z.string().min(1).max(100).optional(),
   effort: effortSchema.nullable().optional(),
   permissionMode: modeSchema.optional(),
+  cwd: z.string().min(1).max(4096).optional(),
   shareMemory: z.boolean().optional(),
+  connectors: z.array(connectorIdSchema).max(10).optional(),
+  mcpServers: z.array(z.string().min(1).max(100)).max(50).optional(),
 };
 const routineFields = {
   name: z.string().trim().min(1).max(80),
@@ -75,12 +103,22 @@ function contentDisposition(kind: string, name: string): string {
   return `${kind === "image" ? "inline" : "attachment"}; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(name)}`;
 }
 
+function legalPage(html: string): Response {
+  return new Response(html, {
+    headers: { ...SECURITY_HEADERS, "Content-Type": "text/html; charset=utf-8", "Cache-Control": "public, max-age=3600" },
+  });
+}
+
 export interface AppOptions {
   queryFn?: QueryFn;
   /** Overrides the UI entry for tests. Defaults to web/index.html when it exists. */
   ui?: unknown;
   /** Set to false to keep routines from running, for example in tests. */
   scheduler?: boolean;
+  /** Replaces fetch for OAuth and service calls, for tests. */
+  connectorFetch?: typeof fetch;
+  /** Overrides the terminal's shell, for tests. Defaults to $SHELL. */
+  terminalShell?: string;
 }
 
 export async function createApp(cfg: Config, options: AppOptions = {}) {
@@ -92,10 +130,33 @@ export async function createApp(cfg: Config, options: AppOptions = {}) {
   const auth = new Auth(cfg, store);
   const push = new PushService(cfg, store);
   const bots = new BotManager({ cfg, store, sessions, accounts, bus });
-  const hub = new Hub({ cfg, auth, store, sessions, accounts, push, bots });
+  const connectors = new ConnectorManager({
+    cfg,
+    store,
+    key: loadConnectorKey(cfg.dataDir),
+    bus,
+    host: sessions,
+    defs: CONNECTORS,
+    fetch: options.connectorFetch,
+  });
+  sessions.connectorRuntime = connectors;
+  const mcp = new McpManager({ cfg, store, key: loadConnectorKey(cfg.dataDir), bus, host: sessions, fetch: options.connectorFetch });
+  sessions.mcpRuntime = mcp;
+  const terminals = new TerminalManager({
+    homeDir: cfg.homeDir,
+    enabled: cfg.terminal.enabled,
+    maxSessions: cfg.terminal.maxSessions,
+    idleMs: cfg.terminal.idleMs,
+    ...(options.terminalShell && { shell: options.terminalShell }),
+    onChange: (list) => bus.terminals(list),
+    audit: (decision, detail) => store.audit(null, "terminal", detail, decision),
+  });
+  terminals.start();
+  const hub = new Hub({ cfg, auth, store, sessions, accounts, push, bots, connectors, terminals, mcp });
   bus.attach(hub);
   sessions.recover();
   if (options.scheduler !== false) bots.start();
+  if (options.scheduler !== false) mcp.start();
 
   const files = new FileIndex({
     roots: [cfg.workspaceDir, cfg.homeDir],
@@ -103,6 +164,7 @@ export async function createApp(cfg: Config, options: AppOptions = {}) {
     denied: buildDeniedTest(cfg.homeDir, [cfg.dataDir]),
   });
   const authLimiter = new RateLimiter(20, 60_000);
+  const termSockets = terminalHandlers<WsData>(terminals);
   // Assigned after Bun.serve starts. Handlers run only once the server is up.
   let server!: ReturnType<typeof Bun.serve<WsData>>;
 
@@ -180,7 +242,7 @@ export async function createApp(cfg: Config, options: AppOptions = {}) {
     const ext = full.slice(full.lastIndexOf("."));
     // Chunks and fonts with a content hash in the name never change. Entry
     // files such as /vendor/mermaid.js keep their names, so they revalidate.
-    const immutable = /-[a-z0-9]{8}\.[a-z0-9]+$/.test(path) || path.startsWith("/katex/fonts/");
+    const immutable = /-[a-z0-9]{8}\.[a-z0-9]+$/.test(path) || path.startsWith("/katex/fonts/") || path.startsWith("/fonts/");
     return new Response(file, {
       headers: {
         ...SECURITY_HEADERS,
@@ -198,8 +260,12 @@ export async function createApp(cfg: Config, options: AppOptions = {}) {
     "/sw.js": { GET: publicFile },
     "/icons/*": { GET: publicFile },
     "/katex/*": { GET: publicFile },
+    "/fonts/*": { GET: publicFile },
     "/vendor/*": { GET: publicFile },
     "/healthz": { GET: () => json(health()) },
+    // Public, for Google's OAuth consent screen.
+    "/privacy": { GET: () => legalPage(PRIVACY_HTML) },
+    "/terms": { GET: () => legalPage(TERMS_HTML) },
     "/api/session": { GET: api((req) => json(auth.sessionInfo(req)), { public: true }) },
 
     "/api/auth/login/options": { POST: api(async () => json(await auth.loginOptions()), { public: true, limited: true }) },
@@ -254,6 +320,7 @@ export async function createApp(cfg: Config, options: AppOptions = {}) {
             effort: effortSchema.nullable().optional(),
             thinkingDisplay: thinkingSchema.optional(),
             permissionMode: modeSchema.optional(),
+            cwd: z.string().min(1).max(4096).optional(),
           }),
         );
         return json(sessions.createConversation(body));
@@ -267,6 +334,7 @@ export async function createApp(cfg: Config, options: AppOptions = {}) {
             title: z.string().min(1).max(200).optional(),
             pinned: z.boolean().optional(),
             archived: z.boolean().optional(),
+            cwd: z.string().min(1).max(4096).optional(),
           }),
         );
         return json(sessions.patchConversation(param(req, "id"), body));
@@ -280,6 +348,14 @@ export async function createApp(cfg: Config, options: AppOptions = {}) {
         const after = Math.max(0, Number.parseInt(q.get("after") ?? "0", 10) || 0);
         const limit = Math.min(1000, Math.max(1, Number.parseInt(q.get("limit") ?? "500", 10) || 500));
         return json(store.listEvents(id, after, limit));
+      }),
+    },
+    "/api/folders": {
+      GET: api((req) => {
+        const q = new URL(req.url).searchParams;
+        const raw = q.get("path");
+        const path = raw ? raw : q.get("start") === "workspace" ? cfg.workspaceDir : sessions.defaultChatCwd();
+        return json(listFolders(cfg, path, sessions.recentFolders()));
       }),
     },
     "/api/bots": {
@@ -317,6 +393,83 @@ export async function createApp(cfg: Config, options: AppOptions = {}) {
         const conversationId = bots.runRoutine(param(req, "id"), "user");
         if (!conversationId) throw new HttpError(409, "The routine couldn't start. Try again.");
         return json({ conversationId });
+      }),
+    },
+    "/api/connectors": { GET: api(() => json(connectors.state())) },
+    "/api/connectors/providers/:provider": {
+      PUT: api(async (req) => {
+        const provider = providerSchema.safeParse(param(req, "provider"));
+        if (!provider.success) throw new HttpError(404, "That provider doesn't exist.");
+        const body = await readJson(req, z.object({ clientId: z.string().trim().min(1).max(500), clientSecret: z.string().trim().min(1).max(500) }));
+        return json(connectors.setProviderClient(provider.data, body.clientId, body.clientSecret));
+      }),
+      DELETE: api((req) => {
+        const provider = providerSchema.safeParse(param(req, "provider"));
+        if (!provider.success) throw new HttpError(404, "That provider doesn't exist.");
+        return json(connectors.clearProviderClient(provider.data));
+      }),
+    },
+    // Public on purpose: the SameSite=Strict cookie isn't sent on the provider's redirect, so the
+    // single-use state authorizes the call. It answers with a redirect, because the CSP blocks inline scripts.
+    "/api/connectors/oauth/callback": {
+      GET: api(
+        async (req) => {
+          const q = new URL(req.url).searchParams;
+          const state = q.get("state") ?? "";
+          // One redirect URI serves both: the state says whether it belongs to a connector or an MCP server.
+          const kind = store.oauthStateKind(state);
+          const isMcp = kind === "mcp";
+          const to = (params: Record<string, string>) =>
+            new Response(null, {
+              status: 303,
+              headers: { ...SECURITY_HEADERS, Location: `/?${new URLSearchParams({ view: isMcp ? "mcp" : "connectors", ...params })}` },
+            });
+          const denied = q.get("error");
+          if (denied) {
+            // The route is public, so only a state this server issued earns the provider's text. Otherwise
+            // anyone could craft a link that shows arbitrary text in the signed-in UI.
+            if (kind === null) return to({ connectError: "The sign-in response is invalid. Start again from the Connectors or MCP servers page." });
+            connectors.discardState(state);
+            return to({ connectError: `The provider returned "${denied.slice(0, 100)}".` });
+          }
+          const code = q.get("code");
+          if (!code || !state) return to({ connectError: `The sign-in response is incomplete. Start again from ${isMcp ? "MCP servers" : "Connectors"}.` });
+          try {
+            return to({ connected: await (isMcp ? mcp : connectors).handleCallback(code, state) });
+          } catch (err) {
+            if (!(err instanceof UserError)) logError("The OAuth callback failed", err);
+            return to({ connectError: err instanceof UserError ? err.message : "The sign-in failed. Try again." });
+          }
+        },
+        { public: true, limited: true },
+      ),
+    },
+    "/api/connectors/:id": {
+      PATCH: api(async (req) => {
+        const body = await readJson(req, z.object({ enabledInChats: z.boolean().optional(), confirmSensitive: z.boolean().optional() }));
+        return json(connectors.update(param(req, "id"), body));
+      }),
+      DELETE: api(async (req) => json(await connectors.disconnect(param(req, "id")))),
+    },
+    "/api/connectors/:id/connect": { POST: api((req) => json({ url: connectors.startConnect(param(req, "id")) })) },
+    "/api/connectors/:id/test": { POST: api(async (req) => json(await connectors.test(param(req, "id")))) },
+    "/api/mcp-servers": {
+      GET: api(() => json(mcp.list())),
+      POST: api(async (req) => json(await mcp.create(await readJson(req, z.object(mcpFields))))),
+    },
+    "/api/mcp-servers/:id": {
+      PATCH: api(async (req) => json(await mcp.update(param(req, "id"), await readJson(req, z.object(mcpFields).partial())))),
+      DELETE: api(async (req) => {
+        await mcp.remove(param(req, "id"));
+        return json({ ok: true });
+      }),
+    },
+    "/api/mcp-servers/:id/check": { POST: api(async (req) => json(await mcp.check(param(req, "id")))) },
+    "/api/mcp-servers/:id/connect": { POST: api(async (req) => json({ url: await mcp.startConnect(param(req, "id")) })) },
+    "/api/mcp-servers/:id/tools/:tool": {
+      PUT: api(async (req) => {
+        const body = await readJson(req, z.object({ autoApprove: z.boolean() }));
+        return json(mcp.setToolAutoApprove(param(req, "id"), param(req, "tool"), body.autoApprove));
       }),
     },
     "/api/approvals": { GET: api(() => json(sessions.broker.pendingApprovals())) },
@@ -366,6 +519,31 @@ export async function createApp(cfg: Config, options: AppOptions = {}) {
     "/api/commands": {
       GET: api((req) => json(sessions.commands(new URL(req.url).searchParams.get("conversationId") ?? undefined))),
     },
+    "/api/terminals": {
+      GET: api(() => {
+        if (!terminals.enabled) throw new HttpError(404, "The terminal is turned off.");
+        return json(terminals.list());
+      }),
+      POST: api(async (req) => {
+        if (!terminals.enabled) throw new HttpError(404, "The terminal is turned off.");
+        const body = await readJson(req, z.object({ cwd: z.string().max(1000).optional(), cols: z.number().int().min(1).max(1000), rows: z.number().int().min(1).max(1000) }));
+        return json(terminals.create(body));
+      }),
+    },
+    "/api/terminals/:id": {
+      PATCH: api(async (req) => {
+        if (!terminals.enabled) throw new HttpError(404, "The terminal is turned off.");
+        const body = await readJson(req, z.object({ title: z.string().min(1).max(200) }));
+        const updated = terminals.rename(param(req, "id"), body.title);
+        if (!updated) throw new HttpError(404, "That terminal doesn't exist.");
+        return json(updated);
+      }),
+      DELETE: api((req) => {
+        if (!terminals.enabled) throw new HttpError(404, "The terminal is turned off.");
+        if (!terminals.remove(param(req, "id"))) throw new HttpError(404, "That terminal doesn't exist.");
+        return json({ ok: true });
+      }),
+    },
     "/api/push/key": { GET: api(() => json({ publicKey: push.publicKey })) },
     "/api/push/subscribe": {
       POST: api(async (req) => {
@@ -398,9 +576,20 @@ export async function createApp(cfg: Config, options: AppOptions = {}) {
     fetch(req, srv) {
       const { pathname } = new URL(req.url);
       if (pathname === "/ws") return hub.upgrade(req, srv) ?? undefined;
+      const terminalId = terminalSocketId(pathname);
+      if (terminalId !== null) {
+        return upgradeTerminal(req, srv, terminalId, { subs: new Set<string>(), replays: new Map<string, number>() }, { cfg, auth, terminals }) ?? undefined;
+      }
       return new Response("Not found", { status: 404, headers: SECURITY_HEADERS });
     },
-    websocket: hub.websocket,
+    websocket: {
+      ...hub.websocket,
+      // Terminal sockets carry `data.term` and skip the hub's handlers.
+      open: (ws) => (ws.data.term ? termSockets.open(ws) : hub.websocket.open?.(ws)),
+      message: (ws, raw) => (ws.data.term ? termSockets.message(ws, raw) : hub.websocket.message?.(ws, raw)),
+      close: (ws, code, reason) => (ws.data.term ? termSockets.close(ws) : hub.websocket.close?.(ws, code, reason)),
+      drain: (ws) => (ws.data.term ? undefined : hub.websocket.drain?.(ws)),
+    },
     error(err) {
       logError("Unhandled server error", err);
       return json({ error: "The server hit an unexpected error." }, 500);
@@ -420,9 +609,14 @@ export async function createApp(cfg: Config, options: AppOptions = {}) {
     auth,
     accounts,
     bots,
+    connectors,
+    mcp,
+    terminals,
     async stop() {
       bots.stop();
+      mcp.stop();
       sessions.shutdown();
+      await terminals.shutdown();
       await server.stop(true);
       db.close();
     },

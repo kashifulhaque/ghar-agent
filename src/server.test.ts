@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, realpathSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig } from "./config.ts";
@@ -317,5 +317,70 @@ describe("server with passkey auth", () => {
       body: JSON.stringify({ token: "nope" }),
     });
     expect(res.status).toBe(403);
+  });
+});
+
+describe("legal pages", () => {
+});
+
+describe("working folders", () => {
+  const home = dir();
+  const appPromise = start({ DEV_NO_AUTH: "1", HOST: "127.0.0.1", HOME: home });
+  afterAll(async () => (await appPromise).stop());
+  const call = async (path: string, init: { method?: string; body?: unknown; origin?: string } = {}) => {
+    const app = await appPromise;
+    return fetch(`http://127.0.0.1:${app.server.port}${path}`, {
+      method: init.method ?? "GET",
+      headers: { origin: init.origin ?? ORIGIN, "content-type": "application/json" },
+      ...(init.body !== undefined && { body: JSON.stringify(init.body) }),
+    });
+  };
+
+  test("lists subfolders, and refuses folders that can't be chosen", async () => {
+    mkdirSync(join(home, "projects", "app"), { recursive: true });
+    mkdirSync(join(home, ".cache"));
+    const list = (await (await call(`/api/folders?path=${encodeURIComponent(home)}`)).json()) as {
+      path: string;
+      entries: { name: string; path: string; hidden: boolean }[];
+      shortcuts: { label: string }[];
+    };
+    expect(list.path).toBe(home);
+    expect(list.entries).toEqual([
+      { name: "projects", path: join(home, "projects"), hidden: false },
+      { name: ".cache", path: join(home, ".cache"), hidden: true },
+    ]);
+    expect(list.shortcuts.map((s) => s.label)).toEqual(["Home", "Workspace"]);
+    expect((await call(`/api/folders?path=${encodeURIComponent(dir())}`)).status).toBe(400);
+    expect((await call("/api/folders?path=relative")).status).toBe(400);
+    // Without a path, the listing starts at the workspace.
+    expect(((await (await call("/api/folders")).json()) as { name: string }).name).toBeTruthy();
+  });
+
+  test("creates a chat in a folder and changes it with PATCH", async () => {
+    const app = join(home, "projects", "app");
+    const made = await call("/api/conversations", { method: "POST", body: { cwd: app } });
+    const conv = (await made.json()) as { id: string; cwd: string };
+    expect(conv.cwd).toBe(app);
+
+    const other = join(home, "projects");
+    const patched = await call(`/api/conversations/${conv.id}`, { method: "PATCH", body: { cwd: other } });
+    expect(await patched.json()).toMatchObject({ cwd: other });
+    const bad = await call(`/api/conversations/${conv.id}`, { method: "PATCH", body: { cwd: "/etc" } });
+    expect(bad.status).toBe(400);
+    expect((await call("/api/conversations", { method: "POST", body: { cwd: "/etc" } })).status).toBe(400);
+    expect((await call(`/api/conversations/${conv.id}`, { method: "PATCH", body: { cwd: other }, origin: "http://evil.example" })).status).toBe(403);
+    // The next new chat starts in the last folder used.
+    expect(((await (await call("/api/conversations", { method: "POST", body: {} })).json()) as { cwd: string }).cwd).toBe(other);
+  });
+
+  test("a bot gets a working folder", async () => {
+    const app = join(home, "projects", "app");
+    const res = await call("/api/bots", { method: "POST", body: { name: "Dev", instructions: "", cwd: app } });
+    const bot = (await res.json()) as { id: string; cwd: string };
+    expect(bot.cwd).toBe(app);
+    const bad = await call(`/api/bots/${bot.id}`, { method: "PATCH", body: { cwd: "/" } });
+    expect(bad.status).toBe(400);
+    const moved = await call(`/api/bots/${bot.id}`, { method: "PATCH", body: { cwd: join(home, "projects") } });
+    expect(await moved.json()).toMatchObject({ cwd: join(home, "projects") });
   });
 });

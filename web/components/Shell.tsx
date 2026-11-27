@@ -1,8 +1,13 @@
 import { addFiles, dragging } from "../lib/composer.ts";
-import { activeBot, activeBotId, activeConv, contextOpen, lightbox, settingsOpen, sidebarOpen, toast } from "../lib/store.ts";
+import { activeBot, activeBotId, activeConv, connectorsView, contextOpen, folderOpen, lightbox, pendingCwd, setConversationCwd, mcpView, settingsOpen, sidebarOpen, toast } from "../lib/store.ts";
 import { BotFormSheet, BotPage, botForm } from "./Bots.tsx";
+import { ConnectorsPage } from "./Connectors.tsx";
+import { McpPage } from "./Mcp.tsx";
+import { TerminalPage } from "./Terminal.tsx";
+import { terminalView } from "../lib/terminal.ts";
 import { ContextSheet } from "./ContextSheet.tsx";
 import { ApprovalPanel } from "./Approval.tsx";
+import { FolderSheet } from "./FolderSheet.tsx";
 import { Header } from "./Header.tsx";
 import { Composer } from "./Composer.tsx";
 import { EmptyState } from "./EmptyState.tsx";
@@ -19,6 +24,9 @@ export function Shell() {
   const wide = useMedia("(min-width: 900px)");
   const conv = activeConv.value;
   const pageBot = !conv && activeBotId.value ? activeBot.value : null;
+  const pageConnectors = !conv && !pageBot && connectorsView.value;
+  const pageMcp = !conv && !pageBot && !pageConnectors && mcpView.value;
+  const pageTerminal = !conv && !pageBot && !pageConnectors && !pageMcp && terminalView.value;
   const t = toast.value;
 
   return (
@@ -55,6 +63,12 @@ export function Shell() {
           </>
         ) : pageBot ? (
           <BotPage bot={pageBot} key={pageBot.id} />
+        ) : pageConnectors ? (
+          <ConnectorsPage />
+        ) : pageMcp ? (
+          <McpPage />
+        ) : pageTerminal ? (
+          <TerminalPage />
         ) : (
           <div class="thread-wrap">
             <div class="thread">
@@ -64,7 +78,7 @@ export function Shell() {
             </div>
           </div>
         )}
-        {!pageBot && <Composer conv={conv} />}
+        {!pageBot && !pageConnectors && !pageMcp && !pageTerminal && <Composer conv={conv} />}
         {dragging.value && (
           <div class="dropzone" aria-hidden="true">
             <Icon name="paperclip" size={22} />
@@ -79,6 +93,22 @@ export function Shell() {
       )}
       {settingsOpen.value && <Settings />}
       {contextOpen.value && conv && <ContextSheet conv={conv} />}
+      {folderOpen.value && (
+        <FolderSheet
+          title="Working folder"
+          current={conv?.cwd ?? pendingCwd.value}
+          start={conv?.cwd ?? pendingCwd.value}
+          note={conv ? "Claude reads and edits files here, and runs commands here. The chat keeps its history." : "The next chat starts in this folder."}
+          onClose={() => (folderOpen.value = false)}
+          onPick={async (path) => {
+            if (!conv) {
+              pendingCwd.value = path;
+              return null;
+            }
+            return setConversationCwd(conv.id, path);
+          }}
+        />
+      )}
       {botForm.value !== null && <BotFormSheet key={botForm.value} />}
       {lightbox.value && <Lightbox />}
       {t && (

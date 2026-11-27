@@ -7,9 +7,13 @@ import type {
   Attachment,
   Bot,
   BotReport,
+  ConnectorId,
   ContextUsage,
   ConversationKind,
   EffortLevel,
+  McpAuth,
+  McpToolInfo,
+  McpTransport,
   PermissionMode,
   Routine,
   Schedule,
@@ -36,6 +40,7 @@ interface ConversationRow {
   effort: string | null;
   thinking_display: string;
   permission_mode: string;
+  cwd: string | null;
   kind: string;
   bot_id: string | null;
   context: string | null;
@@ -62,17 +67,22 @@ export interface ConversationPatch {
   effort?: EffortLevel | null;
   thinkingDisplay?: ThinkingDisplay;
   permissionMode?: PermissionMode;
+  cwd?: string;
   context?: ContextUsage | null;
 }
 
 export interface BotPatch {
   name?: string;
+  avatar?: string;
   instructions?: string;
   account?: Account;
   model?: string;
   effort?: EffortLevel | null;
   permissionMode?: PermissionMode;
+  cwd?: string;
   shareMemory?: boolean;
+  connectors?: ConnectorId[];
+  mcpServers?: string[];
   paused?: boolean;
   archived?: boolean;
 }
@@ -86,6 +96,55 @@ export interface RoutinePatch {
   lastRunAt?: string | null;
   lastRunConversationId?: string | null;
   lastStatus?: Routine["lastStatus"];
+}
+
+export interface ConnectionRow {
+  connector: ConnectorId;
+  accountLabel: string | null;
+  scopes: string[];
+  /** The encrypted token JSON. Null when disconnected. */
+  tokenEnc: string | null;
+  status: "disconnected" | "connected" | "error";
+  error: string | null;
+  enabledInChats: boolean;
+  confirmSensitive: boolean;
+  connectedAt: string | null;
+  updatedAt: string;
+}
+
+export type ConnectionPatch = Partial<Omit<ConnectionRow, "connector" | "updatedAt">>;
+
+/** A custom MCP server. The `*Enc` fields hold values encrypted with the connectors key. */
+export interface McpServerRow {
+  id: string;
+  name: string;
+  label: string;
+  transport: McpTransport;
+  url: string | null;
+  command: string | null;
+  args: string[];
+  auth: McpAuth;
+  /** Encrypted JSON object of header names to values. */
+  headersEnc: string | null;
+  /** Encrypted JSON object of environment variable names to values. */
+  envEnc: string | null;
+  /** Encrypted JSON: discovered endpoints, client registration, and tokens. */
+  oauthEnc: string | null;
+  enabledInChats: boolean;
+  enabled: boolean;
+  status: "unknown" | "ok" | "needs_auth" | "error";
+  error: string | null;
+  tools: McpToolInfo[];
+  checkedAt: string | null;
+  createdAt: string;
+}
+
+export type McpServerPatch = Partial<Omit<McpServerRow, "id" | "createdAt">>;
+
+export interface OAuthClientRow {
+  provider: string;
+  clientId: string;
+  secretEnc: string;
 }
 
 export interface PasskeyRow {
@@ -110,10 +169,21 @@ export interface AccountRecord {
 
 const nowIso = () => new Date().toISOString();
 
+function parseJsonArray(raw: unknown): unknown[] {
+  try {
+    const v = JSON.parse(String(raw ?? "[]"));
+    return Array.isArray(v) ? v : [];
+  } catch {
+    return [];
+  }
+}
+
 /** Typed access to the SQLite database. Every SQL statement in the server lives here. */
 export class Store {
   /** Set by the session manager so conversation snapshots report whether a query is attached. */
   isLive: (conversationId: string) => boolean = () => false;
+  /** The working folder of rows saved before folders were choosable. The session manager sets it to the workspace. */
+  defaultCwd = "";
 
   constructor(readonly db: Database) {}
 
@@ -127,15 +197,16 @@ export class Store {
     effort?: EffortLevel | null;
     thinkingDisplay?: ThinkingDisplay;
     permissionMode?: PermissionMode;
+    cwd?: string;
     kind?: ConversationKind;
     botId?: string | null;
   }): ConversationInternals {
     const now = nowIso();
     this.db
       .query(
-        `INSERT INTO conversations (id, title, account, model, effort, thinking_display, permission_mode, kind, bot_id,
+        `INSERT INTO conversations (id, title, account, model, effort, thinking_display, permission_mode, cwd, kind, bot_id,
                                     created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         input.id,
@@ -145,6 +216,7 @@ export class Store {
         input.effort ?? null,
         input.thinkingDisplay ?? "summarized",
         input.permissionMode ?? "default",
+        input.cwd ?? null,
         input.kind ?? "chat",
         input.botId ?? null,
         now,
@@ -182,6 +254,28 @@ export class Store {
     return rows.map((r) => this.mapConversation(r));
   }
 
+  /** The folder the most recently active chat works in, or null when no chat has chosen one. */
+  lastChatCwd(): string | null {
+    const row = this.db
+      .query("SELECT cwd FROM conversations WHERE kind = 'chat' AND cwd IS NOT NULL ORDER BY updated_at DESC LIMIT 1")
+      .get() as { cwd: string } | null;
+    return row?.cwd ?? null;
+  }
+
+  /** Folders that chats and bots work in, most recently used first. */
+  recentCwds(limit: number): string[] {
+    const rows = this.db
+      .query(
+        `SELECT cwd, MAX(at) AS at FROM (
+           SELECT cwd, updated_at AS at FROM conversations WHERE kind = 'chat' AND cwd IS NOT NULL
+           UNION ALL
+           SELECT cwd, updated_at AS at FROM bots WHERE archived = 0 AND cwd IS NOT NULL
+         ) GROUP BY cwd ORDER BY at DESC LIMIT ?`,
+      )
+      .all(limit) as { cwd: string }[];
+    return rows.map((r) => r.cwd);
+  }
+
   countActiveRuns(botId: string): number {
     const row = this.db
       .query("SELECT COUNT(*) AS n FROM conversations WHERE bot_id = ? AND kind = 'run' AND status IN ('running', 'waiting_approval')")
@@ -208,6 +302,7 @@ export class Store {
     if (patch.effort !== undefined) add("effort", patch.effort);
     if (patch.thinkingDisplay !== undefined) add("thinking_display", patch.thinkingDisplay);
     if (patch.permissionMode !== undefined) add("permission_mode", patch.permissionMode);
+    if (patch.cwd !== undefined) add("cwd", patch.cwd);
     if (patch.context !== undefined) add("context", patch.context === null ? null : JSON.stringify(patch.context));
     if (touch) add("updated_at", nowIso());
     if (sets.length > 0) {
@@ -230,6 +325,7 @@ export class Store {
       effort: (row.effort as EffortLevel | null) ?? null,
       thinkingDisplay: row.thinking_display as ThinkingDisplay,
       permissionMode: (row.permission_mode as PermissionMode) ?? "default",
+      cwd: row.cwd ?? this.defaultCwd,
       kind: (row.kind as ConversationKind) ?? "chat",
       botId: row.bot_id ?? null,
       context: row.context ? (JSON.parse(row.context) as ContextUsage) : null,
@@ -251,20 +347,24 @@ export class Store {
   insertBot(b: Bot): void {
     this.db
       .query(
-        `INSERT INTO bots (id, name, instructions, account, model, effort, permission_mode, share_memory, paused,
-                           thread_id, folder, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO bots (id, name, avatar, instructions, account, model, effort, permission_mode, cwd, share_memory, paused,
+                           connectors, mcp_servers, thread_id, folder, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         b.id,
         b.name,
+        b.avatar,
         b.instructions,
         b.account,
         b.model,
         b.effort,
         b.permissionMode,
+        b.cwd,
         b.shareMemory ? 1 : 0,
         b.paused ? 1 : 0,
+        JSON.stringify(b.connectors),
+        JSON.stringify(b.mcpServers),
         b.threadId,
         b.folder,
         b.createdAt,
@@ -290,12 +390,16 @@ export class Store {
       values.push(value);
     };
     if (patch.name !== undefined) add("name", patch.name);
+    if (patch.avatar !== undefined) add("avatar", patch.avatar);
     if (patch.instructions !== undefined) add("instructions", patch.instructions);
     if (patch.account !== undefined) add("account", patch.account);
     if (patch.model !== undefined) add("model", patch.model);
     if (patch.effort !== undefined) add("effort", patch.effort);
     if (patch.permissionMode !== undefined) add("permission_mode", patch.permissionMode);
+    if (patch.cwd !== undefined) add("cwd", patch.cwd);
     if (patch.shareMemory !== undefined) add("share_memory", patch.shareMemory ? 1 : 0);
+    if (patch.connectors !== undefined) add("connectors", JSON.stringify(patch.connectors));
+    if (patch.mcpServers !== undefined) add("mcp_servers", JSON.stringify(patch.mcpServers));
     if (patch.paused !== undefined) add("paused", patch.paused ? 1 : 0);
     if (patch.archived !== undefined) add("archived", patch.archived ? 1 : 0);
     add("updated_at", nowIso());
@@ -307,12 +411,16 @@ export class Store {
     return {
       id: r.id,
       name: r.name,
+      avatar: r.avatar ?? r.id,
       instructions: r.instructions,
       account: r.account as Account,
       model: r.model,
       effort: (r.effort as EffortLevel | null) ?? null,
       permissionMode: r.permission_mode as PermissionMode,
+      cwd: r.cwd ?? this.defaultCwd,
       shareMemory: r.share_memory === 1,
+      connectors: parseJsonArray(r.connectors) as ConnectorId[],
+      mcpServers: parseJsonArray(r.mcp_servers).map(String),
       paused: r.paused === 1,
       threadId: r.thread_id,
       folder: r.folder,
@@ -486,6 +594,213 @@ export class Store {
   getApprovalStatus(id: string): Approval["status"] | null {
     const row = this.db.query("SELECT status FROM approvals WHERE id = ?").get(id) as { status: string } | null;
     return (row?.status as Approval["status"]) ?? null;
+  }
+
+  // ---- Connectors ----
+
+  getOAuthClient(provider: string): OAuthClientRow | null {
+    const r = this.db.query("SELECT * FROM oauth_clients WHERE provider = ?").get(provider) as Record<string, any> | null;
+    return r ? { provider, clientId: r.client_id, secretEnc: r.client_secret_enc } : null;
+  }
+
+  saveOAuthClient(provider: string, clientId: string, secretEnc: string): void {
+    this.db
+      .query(
+        `INSERT INTO oauth_clients (provider, client_id, client_secret_enc, updated_at) VALUES (?, ?, ?, ?)
+         ON CONFLICT (provider) DO UPDATE SET client_id = excluded.client_id,
+           client_secret_enc = excluded.client_secret_enc, updated_at = excluded.updated_at`,
+      )
+      .run(provider, clientId, secretEnc, nowIso());
+  }
+
+  deleteOAuthClient(provider: string): void {
+    this.db.query("DELETE FROM oauth_clients WHERE provider = ?").run(provider);
+  }
+
+  getConnection(connector: string): ConnectionRow | null {
+    const r = this.db.query("SELECT * FROM connections WHERE connector = ?").get(connector) as Record<string, any> | null;
+    return r ? this.mapConnection(r) : null;
+  }
+
+  listConnections(): ConnectionRow[] {
+    const rows = this.db.query("SELECT * FROM connections").all() as Record<string, any>[];
+    return rows.map((r) => this.mapConnection(r));
+  }
+
+  /** Creates the row on first use, then applies the patch. Fields you leave out keep their values. */
+  saveConnection(connector: ConnectorId, patch: ConnectionPatch): ConnectionRow {
+    const now = nowIso();
+    this.db
+      .query("INSERT INTO connections (connector, updated_at) VALUES (?, ?) ON CONFLICT (connector) DO NOTHING")
+      .run(connector, now);
+    const sets: string[] = ["updated_at = ?"];
+    const values: (string | number | null)[] = [now];
+    const add = (column: string, value: string | number | null) => {
+      sets.push(`${column} = ?`);
+      values.push(value);
+    };
+    if (patch.accountLabel !== undefined) add("account_label", patch.accountLabel);
+    if (patch.scopes !== undefined) add("scopes", JSON.stringify(patch.scopes));
+    if (patch.tokenEnc !== undefined) add("token_enc", patch.tokenEnc);
+    if (patch.status !== undefined) add("status", patch.status);
+    if (patch.error !== undefined) add("error", patch.error);
+    if (patch.enabledInChats !== undefined) add("enabled_in_chats", patch.enabledInChats ? 1 : 0);
+    if (patch.confirmSensitive !== undefined) add("confirm_sensitive", patch.confirmSensitive ? 1 : 0);
+    if (patch.connectedAt !== undefined) add("connected_at", patch.connectedAt);
+    this.db.query(`UPDATE connections SET ${sets.join(", ")} WHERE connector = ?`).run(...values, connector);
+    return this.getConnection(connector)!;
+  }
+
+  private mapConnection(r: Record<string, any>): ConnectionRow {
+    return {
+      connector: r.connector as ConnectorId,
+      accountLabel: r.account_label ?? null,
+      scopes: parseJsonArray(r.scopes).map(String),
+      tokenEnc: r.token_enc ?? null,
+      status: r.status,
+      error: r.error ?? null,
+      enabledInChats: r.enabled_in_chats === 1,
+      confirmSensitive: r.confirm_sensitive === 1,
+      connectedAt: r.connected_at ?? null,
+      updatedAt: r.updated_at,
+    };
+  }
+
+  /** `kind` says what `connector` holds: a connector ID, or an MCP server ID. */
+  insertOAuthState(s: { state: string; connector: string; verifier: string; expiresAt: number; kind?: "connector" | "mcp" }): void {
+    this.db
+      .query("INSERT INTO oauth_states (state, connector, verifier, expires_at, kind) VALUES (?, ?, ?, ?, ?)")
+      .run(s.state, s.connector, s.verifier, s.expiresAt, s.kind ?? "connector");
+  }
+
+  /** Reads which flow a state belongs to without using it. Null for an unknown state. */
+  oauthStateKind(state: string): "connector" | "mcp" | null {
+    const r = this.db.query("SELECT kind FROM oauth_states WHERE state = ?").get(state) as { kind: string } | null;
+    return r ? (r.kind === "mcp" ? "mcp" : "connector") : null;
+  }
+
+  /** Single use: the row is deleted whether or not it has expired. Returns null for an unknown or expired state. */
+  consumeOAuthState(state: string, nowMs: number): { connector: string; verifier: string; kind: "connector" | "mcp" } | null {
+    const r = this.db.query("SELECT * FROM oauth_states WHERE state = ?").get(state) as Record<string, any> | null;
+    if (!r) return null;
+    this.db.query("DELETE FROM oauth_states WHERE state = ?").run(state);
+    if (r.expires_at <= nowMs) return null;
+    return { connector: r.connector as string, verifier: r.verifier, kind: r.kind === "mcp" ? "mcp" : "connector" };
+  }
+
+  purgeOAuthStates(nowMs: number): void {
+    this.db.query("DELETE FROM oauth_states WHERE expires_at <= ?").run(nowMs);
+  }
+
+  // ---- Custom MCP servers ----
+
+  getMcpServer(id: string): McpServerRow | null {
+    const r = this.db.query("SELECT * FROM mcp_servers WHERE id = ?").get(id) as Record<string, any> | null;
+    return r ? this.mapMcpServer(r) : null;
+  }
+
+  getMcpServerByName(name: string): McpServerRow | null {
+    const r = this.db.query("SELECT * FROM mcp_servers WHERE name = ?").get(name) as Record<string, any> | null;
+    return r ? this.mapMcpServer(r) : null;
+  }
+
+  listMcpServers(): McpServerRow[] {
+    const rows = this.db.query("SELECT * FROM mcp_servers ORDER BY created_at, id").all() as Record<string, any>[];
+    return rows.map((r) => this.mapMcpServer(r));
+  }
+
+  insertMcpServer(row: McpServerRow): void {
+    this.db
+      .query(
+        `INSERT INTO mcp_servers (id, name, label, transport, url, command, args, auth, headers_enc, env_enc, oauth_enc,
+                                  enabled_in_chats, enabled, status, error, tools, checked_at, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        row.id,
+        row.name,
+        row.label,
+        row.transport,
+        row.url,
+        row.command,
+        JSON.stringify(row.args),
+        row.auth,
+        row.headersEnc,
+        row.envEnc,
+        row.oauthEnc,
+        row.enabledInChats ? 1 : 0,
+        row.enabled ? 1 : 0,
+        row.status,
+        row.error,
+        JSON.stringify(row.tools),
+        row.checkedAt,
+        row.createdAt,
+        nowIso(),
+      );
+  }
+
+  /** Applies the patch. Fields you leave out keep their values. Returns null for an unknown ID. */
+  updateMcpServer(id: string, patch: McpServerPatch): McpServerRow | null {
+    const sets: string[] = ["updated_at = ?"];
+    const values: (string | number | null)[] = [nowIso()];
+    const add = (column: string, value: string | number | null) => {
+      sets.push(`${column} = ?`);
+      values.push(value);
+    };
+    if (patch.name !== undefined) add("name", patch.name);
+    if (patch.label !== undefined) add("label", patch.label);
+    if (patch.transport !== undefined) add("transport", patch.transport);
+    if (patch.url !== undefined) add("url", patch.url);
+    if (patch.command !== undefined) add("command", patch.command);
+    if (patch.args !== undefined) add("args", JSON.stringify(patch.args));
+    if (patch.auth !== undefined) add("auth", patch.auth);
+    if (patch.headersEnc !== undefined) add("headers_enc", patch.headersEnc);
+    if (patch.envEnc !== undefined) add("env_enc", patch.envEnc);
+    if (patch.oauthEnc !== undefined) add("oauth_enc", patch.oauthEnc);
+    if (patch.enabledInChats !== undefined) add("enabled_in_chats", patch.enabledInChats ? 1 : 0);
+    if (patch.enabled !== undefined) add("enabled", patch.enabled ? 1 : 0);
+    if (patch.status !== undefined) add("status", patch.status);
+    if (patch.error !== undefined) add("error", patch.error);
+    if (patch.tools !== undefined) add("tools", JSON.stringify(patch.tools));
+    if (patch.checkedAt !== undefined) add("checked_at", patch.checkedAt);
+    this.db.query(`UPDATE mcp_servers SET ${sets.join(", ")} WHERE id = ?`).run(...values, id);
+    return this.getMcpServer(id);
+  }
+
+  /** Deletes the server and removes its ID from every bot's list. */
+  deleteMcpServer(id: string): void {
+    this.db.transaction(() => {
+      this.db.query("DELETE FROM mcp_servers WHERE id = ?").run(id);
+      const bots = this.db.query("SELECT id, mcp_servers FROM bots").all() as { id: string; mcp_servers: string }[];
+      for (const b of bots) {
+        const ids = parseJsonArray(b.mcp_servers).map(String);
+        if (!ids.includes(id)) continue;
+        this.db.query("UPDATE bots SET mcp_servers = ? WHERE id = ?").run(JSON.stringify(ids.filter((x) => x !== id)), b.id);
+      }
+    })();
+  }
+
+  private mapMcpServer(r: Record<string, any>): McpServerRow {
+    return {
+      id: r.id,
+      name: r.name,
+      label: r.label,
+      transport: r.transport,
+      url: r.url ?? null,
+      command: r.command ?? null,
+      args: parseJsonArray(r.args).map(String),
+      auth: r.auth,
+      headersEnc: r.headers_enc ?? null,
+      envEnc: r.env_enc ?? null,
+      oauthEnc: r.oauth_enc ?? null,
+      enabledInChats: r.enabled_in_chats === 1,
+      enabled: r.enabled === 1,
+      status: r.status,
+      error: r.error ?? null,
+      tools: parseJsonArray(r.tools) as McpToolInfo[],
+      checkedAt: r.checked_at ?? null,
+      createdAt: r.created_at,
+    };
   }
 
   // ---- Usage and audit ----

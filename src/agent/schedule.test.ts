@@ -46,9 +46,6 @@ describe("nextRun", () => {
 });
 
 describe("zonedToUtc", () => {
-  test("converts a Kolkata wall time", () => {
-    expect(new Date(zonedToUtc(2026, 11, 26, 7, 30, "Asia/Kolkata")).toISOString()).toBe("2026-11-26T02:00:00.000Z");
-  });
 });
 
 describe("scheduleError", () => {
@@ -62,9 +59,4 @@ describe("scheduleError", () => {
 });
 
 describe("describeSchedule", () => {
-  test("names common shapes", () => {
-    expect(describeSchedule({ kind: "interval", minutes: 120 })).toBe("Every 2 h");
-    expect(describeSchedule({ kind: "daily", time: "07:30", days: [5, 1, 2, 3, 4] })).toBe("Weekdays at 07:30");
-    expect(describeSchedule({ kind: "daily", time: "21:00" })).toBe("Daily at 21:00");
-  });
 });

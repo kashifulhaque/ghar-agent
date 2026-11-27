@@ -28,7 +28,7 @@ for the design, decisions, and spike results.
 
 ## Check your work
 
-- `bunx tsc --noEmit -p .` and `bun test` (170 tests) on the Mac.
+- `bunx tsc --noEmit -p .` and `bun test` (376 tests) on the Mac.
 - Live checks run on `bazzite` against a no-auth dev instance; see README
   "Update the Agent SDK". `spikes/e2e.ts`, `spikes/e2e-rich.ts`, and
   `spikes/deny.ts` use both Claude accounts and cost a few cents.
@@ -53,6 +53,48 @@ for the design, decisions, and spike results.
 - Not verified live yet: auto and bypass availability on each account, and a
   real routine run with `notify`.
 
+## Connectors, MCP servers, terminal, and web search (added 2026-11-27)
+
+- Connectors (`src/connectors/`): Gmail, Calendar, Drive, GitHub over OAuth.
+  `types.ts` is the contract between `manager.ts` (OAuth, encrypted tokens,
+  wiring) and the per-service tool modules. Tool risk decides approval:
+  "read" is in allowedTools, "sensitive" asks inside its handler (every mode),
+  "write" follows the mode.
+- Custom MCP servers (`src/mcp/manager.ts`) share the OAuth callback with
+  connectors; `oauth_states.kind` routes it. The callback is public because
+  the session cookie is SameSite=Strict.
+- Terminal (`src/terminal/`): Bun PTYs over `/api/terminals/:id/socket`.
+  `TERMINAL_ENABLED=0` turns it off.
+- Exa (`src/tools/exa.ts`) loads when `EXA_API_KEY` is set. Only `search` and
+  `answer` skip approval; `get_contents` and `find_similar` take URLs, so they
+  follow the permission mode.
+- `buildEnv` strips server secrets (`*_SECRET`, `*_API_KEY`, `*_TOKEN`,
+  OAuth, VAPID) so they never reach Claude Code or the agent's Bash.
+- Secrets at rest use AES-GCM with `data/connectors.key`.
+- Deployed 2026-11-27. Secrets are in `~/.config/claude-bot/env` on
+  `bazzite` (mode 600). The pre-migration backup is
+  `data/bot.sqlite.bak-2026-11-27-pre-connectors`.
+- Not verified live: any real OAuth flow, any connector or MCP tool call
+  against a real service, the terminal on the iPhone, and Exa's
+  `find_similar`, `get_contents`, and `answer`.
+
+## Working folders (added 2026-11-27)
+
+- `Conversation.cwd` and `Bot.cwd` are absolute real paths. Rows saved before
+  the feature have a null column that reads as the workspace
+  (`store.defaultCwd`). `src/folders.ts` validates (`resolveFolder`) and
+  lists (`GET /api/folders`); the SDK `cwd` comes from `conv.cwd`.
+- A new chat starts in the last chat's folder. A bot defaults to the
+  workspace, so its standing instructions still load natively. Outside the
+  workspace, `buildOptions` adds `workspace/.claude/CLAUDE.md` to the system
+  prompt append; the folder's own CLAUDE.md loads through `settingSources`.
+- `SessionManager.setCwd` copies the transcript to the new project folder
+  (`copyTranscript` with folders), closes the idle query, and emits
+  `cwd_changed`. It refuses while a turn runs.
+- Project settings in the chosen folder (`.claude/settings.json`, including
+  hooks and allow rules) load too. The deny rules still win. Not verified
+  live: resuming a copied transcript from another folder on `bazzite`.
+
 ## Gotchas found the hard way
 
 - On Bazzite, `/home` links to `/var/home`. The SDK encodes the real path for
@@ -72,6 +114,11 @@ for the design, decisions, and spike results.
   them (403 on `/user/tokens`).
 - The global git identity on the Mac is the work account. This repository sets
   a local identity for the personal GitHub account; keep it that way.
+
+- A login shell on `bazzite` sends terminal queries (`OSC 11 ?`, `ESC[6n`)
+  at start-up and swallows input until they're answered.
+  `src/terminal/queries.ts` answers them while no browser is attached; tests
+  use a no-profile shell for the same reason.
 
 ## Open items
 

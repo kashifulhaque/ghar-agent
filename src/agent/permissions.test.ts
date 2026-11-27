@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { openDb } from "../db/index.ts";
 import { Store } from "../db/store.ts";
 import type { ConversationState, UiEvent } from "../shared/protocol.ts";
-import { PermissionBroker, approvalTitle, rememberKey } from "./permissions.ts";
+import { PermissionBroker, approvalTitle, handlerRequestInfo, rememberKey } from "./permissions.ts";
 
 function setup(timeoutMs = 60_000) {
   const store = new Store(openDb(":memory:"));
@@ -171,6 +171,24 @@ describe("permission broker", () => {
     const { broker } = setup();
     const p = broker.request("c1", "Bash", bash("x"));
     broker.cancelConversation("c1");
+    expect((await p).behavior).toBe("deny");
+  });
+});
+
+describe("handlerRequestInfo", () => {
+  test("reads the signal and a tool use ID from _meta, and ignores anything else", () => {
+    const signal = new AbortController().signal;
+    expect(handlerRequestInfo({ signal, _meta: { "claudecode/toolUseId": "tu1" } })).toEqual({ signal, toolUseId: "tu1" });
+    expect(handlerRequestInfo({ signal })).toEqual({ signal });
+    expect(handlerRequestInfo(undefined)).toEqual({});
+    expect(handlerRequestInfo({ signal: "x", _meta: { "claudecode/toolUseId": 5 } })).toEqual({});
+  });
+
+  test("an aborted signal expires the approval", async () => {
+    const { broker } = setup();
+    const ac = new AbortController();
+    const p = broker.request("c1", "mcp__gmail__send_message", {}, handlerRequestInfo({ signal: ac.signal }));
+    ac.abort();
     expect((await p).behavior).toBe("deny");
   });
 });

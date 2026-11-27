@@ -65,6 +65,45 @@ command again for each device, for example your Mac.
 To check the VPN path, turn off Wi-Fi, connect the VPN, and open the app. With
 the VPN off, the app must not load.
 
+### 5. Set up connectors and web search
+
+Connectors need an OAuth client for each provider. The redirect URI for both
+is `https://bot.ifkash.dev/api/connectors/oauth/callback`. The redirect
+happens in your browser, so the server doesn't need to be public.
+
+1. Create the Google client:
+   1. In the [Google Cloud credentials page](https://console.cloud.google.com/apis/credentials),
+      select or create a project.
+   2. Enable the Gmail API, the Google Calendar API, and the Google Drive API.
+   3. Configure the OAuth consent screen as **External**, then click
+      **Publish app**. In testing status, Google expires refresh tokens after
+      7 days. The app stays unverified, so at sign-in click **Advanced**, then
+      **Go to … (unsafe)**.
+   4. Create an OAuth client ID of type **Web application** with the
+      redirect URI.
+2. Create the GitHub client at
+   [New OAuth App](https://github.com/settings/applications/new), with the
+   homepage `https://bot.ifkash.dev` and the redirect URI as the callback URL.
+3. Add the secrets to `~/.config/claude-bot/env` on `bazzite`, then restart the
+   service:
+
+   ```
+   GOOGLE_OAUTH_CLIENT_ID=GOOGLE_CLIENT_ID
+   GOOGLE_OAUTH_CLIENT_SECRET=GOOGLE_CLIENT_SECRET
+   GITHUB_OAUTH_CLIENT_ID=GITHUB_CLIENT_ID
+   GITHUB_OAUTH_CLIENT_SECRET=GITHUB_CLIENT_SECRET
+   EXA_API_KEY=EXA_KEY
+   ```
+
+   Replace the values with your own. `GITHUB_CLIENT_ID` and
+   `GITHUB_CLIENT_SECRET` (without `OAUTH_`) also work. Instead of the env
+   file, you can paste the OAuth clients into **Connectors**, which stores them
+   encrypted. Env values win.
+4. In the app, open **Connectors** and click **Connect** on each one.
+
+The Mac's `.env` and any `client_secret_*.json` stay on the Mac: they're
+gitignored and `deploy/deploy.sh` doesn't copy them.
+
 ## Use it
 
 - **Models:** pick a model in the header. Sonnet 5.5 is the default.
@@ -96,6 +135,18 @@ the VPN off, the app must not load.
 
   If an account doesn't offer a mode (the work account's managed policy can
   turn off auto or bypass), the thread says so and shows the mode in effect.
+- **Working folder:** the folder button in the header (next to the
+  permission menu) sets where a chat works. Tap it to browse folders on
+  `bazzite`, jump to **Home**, **Workspace**, or a recent folder, and tap **Use
+  this folder**. It's disabled while a turn runs. A new chat starts in the
+  folder the last chat used, else the workspace. The chat keeps its history
+  because the server copies the session transcript to the new folder, and the
+  thread shows the change. Claude reads and edits files in that folder
+  without asking in **Accept edits** mode, and the folder's own `CLAUDE.md`
+  loads. The workspace's standing instructions
+  (`workspace/.claude/CLAUDE.md`) apply in every folder. The folder must be
+  in your home folder or the workspace. The bot's data and code folders and
+  secret folders are refused, and the deny rules apply everywhere.
 - **Context:** the **CTX** meter in the header shows how full the context
   window is. Click it for the breakdown by category (system prompt, tools,
   memory files, messages, and free space), a precise recount, and **Compact
@@ -104,6 +155,10 @@ the VPN off, the app must not load.
   standing instructions, an account, a model, a permission mode (**Auto** by
   default), and a folder under `~/claude-bot/workspace/bots/` with a
   `MEMORY.md` that it maintains and that loads into each of its sessions.
+  - **Working folder:** a separate setting from the memory folder. It's where
+    the bot runs commands and edits project files, and it defaults to the
+    workspace. Changing it moves the thread; runs already started keep their
+    folder, and new runs use the new one.
   - **Thread:** **Talk to** opens the bot's main conversation. **Fresh
     session** starts a new session there; memory and routines stay.
   - **Routines:** a prompt on a schedule (at a time on chosen days, every few
@@ -126,6 +181,78 @@ the VPN off, the app must not load.
 - **`ifkash-vm`:** the bot connects as `ssh ifkash-vm` with its own key, from
   `bazzite`'s Tailscale address only. Every SSH command asks first.
 
+### Connectors
+
+The **Connectors** tab links Gmail, Google Calendar, Google Drive, and GitHub
+through OAuth. Their tools then load as `mcp__<connector>__<tool>`.
+
+- **Who gets them:** chats get every connected connector with **Use in
+  chats** on. Each bot gets only the connectors you pick in its editor.
+- **Approvals:** reads run without asking. Changes, such as a draft, a label,
+  or an issue comment, follow the permission mode. Sends, deletes, shares,
+  invites, closes, and merges ask in every mode, Bypass included, while **Ask
+  before sending, deleting, or sharing** is on.
+- **Calendar invites:** creating and editing events never emails guests.
+  Inviting people is a separate tool that always counts as a send.
+- **Tokens:** the server stores tokens encrypted with
+  `data/connectors.key` and refreshes them when they expire. When a token stops
+  working, the card shows **Reconnect**. **Disconnect** revokes the token at
+  the provider. Google revokes only when no other Google connector is
+  connected, because revoking ends the whole grant.
+- **Untrusted content:** the agent's instructions say that email, files,
+  invites, issues, and pull requests are data, and that it must not follow
+  instructions in them.
+
+### MCP servers
+
+The **MCP** tab adds any MCP server: remote (`http` or `sse`) or a local
+command (`stdio`) that runs on `bazzite`. Remote servers authenticate with
+fixed headers, such as an API key, or with OAuth, which uses dynamic client
+registration and the same callback as connectors.
+
+- **Check** connects, lists the tools, and updates the status. A server that
+  fails or needs sign-in doesn't load.
+- Each tool asks according to the permission mode, unless you turn on **Run
+  without asking** for it.
+- Header and environment values are stored encrypted and never shown again.
+- Chats and bots choose servers the same way as connectors.
+
+### Web search
+
+When `EXA_API_KEY` is set, every chat and bot gets Exa's `search`,
+`get_contents`, `find_similar`, and `answer` tools. `search` and `answer` run
+without asking. `get_contents` and `find_similar` take a URL, so they follow
+the permission mode and ask in Manual mode; this stops injected content from
+sending private data to an attacker's URL. To turn them off, set
+`EXA_ENABLED=0`.
+
+### Terminal
+
+The sidebar's terminal tab (`/?view=terminal`) opens real login shells on the
+server, like SSH in a tab. You sign in with your passkey first. Each shell is a
+PTY that keeps running when the page closes or the phone locks. When you come
+back, the page replays the last 256 KB of output.
+
+- **Shell and folder:** your `$SHELL` (else `/bin/bash`) with `-l`, started in
+  your home folder. The environment drops the server's secrets: variables whose
+  names contain `OAUTH`, `SECRET`, `TOKEN`, `VAPID`, `API_KEY`, or `PASSWORD`,
+  plus `ANTHROPIC_*`, `CLAUDE_CONFIG_DIR`, `PORT`, and `HOST`.
+- **Phone keys:** on a touch screen, a key bar adds Esc, Tab, sticky Ctrl and
+  Alt, arrows, `|`, `~`, `/`, `-`, and Paste. To copy, touch and hold a word,
+  drag to extend, then select **Copy**.
+- **Titles:** the shell sets the title with an OSC 0 or OSC 2 sequence.
+  Renaming a terminal stops that.
+- **Limits:** `TERMINAL_MAX_SESSIONS` (default 8) caps running shells. A shell
+  with no browser attached and no input or output for `TERMINAL_IDLE_HOURS`
+  (default 24) is stopped, and its scrollback stays until you close it. The
+  server keeps at most `TERMINAL_MAX_SESSIONS` ended shells and drops the oldest.
+- **Audit:** opening and closing a shell adds a row to the `audit` table with
+  the tool name `terminal`. The input isn't recorded.
+- **Turn it off:** set `TERMINAL_ENABLED=0`. `GET /api/terminals` and the other
+  terminal routes then return 404, and the UI hides the tab.
+
+Restarting the service ends every shell.
+
 ## Operate it
 
 The following table lists where everything runs on `bazzite`:
@@ -134,7 +261,7 @@ The following table lists where everything runs on `bazzite`:
 |---|---|---|
 | Bot server | systemd user unit `claude-bot`, `127.0.0.1:8787` | `systemctl --user status claude-bot`, `journalctl --user -u claude-bot -f` |
 | Caddy | rootful Quadlet `claude-bot-caddy`, ports 443 on `192.168.1.4` and `100.115.46.42` | `sudo systemctl status claude-bot-caddy`, `sudo journalctl -u claude-bot-caddy -f` |
-| Data | `~/claude-bot/data/bot.sqlite`, `vapid.json` | Back up the folder. |
+| Data | `~/claude-bot/data/bot.sqlite`, `vapid.json`, `connectors.key` | Back up the folder. Without `connectors.key`, stored tokens and secrets can't be read. |
 | Bot's working folder | `~/claude-bot/workspace` | Its `.claude/CLAUDE.md` holds the bot's instructions. |
 | Transcripts | `~/.claude-personal/projects/` and `~/.claude/projects/` | Written by Claude Code. |
 | Caddy config | `/etc/claude-bot/Caddyfile`, `/etc/claude-bot/caddy.env` | Source in [deploy/](deploy/). |
@@ -205,7 +332,9 @@ report.
 ## Project layout
 
 - `src/`: server. `agent/` runs the SDK (`bots.ts` and `schedule.ts` hold
-  bots and routines), `auth/` handles passkeys, `ws/` is
+  bots and routines), `connectors/` holds OAuth and the connector tools,
+  `mcp/` runs custom MCP servers, `tools/exa.ts` is web search,
+  `terminal/` runs the web terminal's shells, `auth/` handles passkeys, `ws/` is
   the WebSocket hub, `db/` is SQLite, and `shared/protocol.ts` is the contract
   with the UI.
 - `web/`: Preact UI, PWA files in `web/public/`, and the mock server in

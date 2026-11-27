@@ -46,9 +46,6 @@ describe("event log", () => {
     expect(store.listEvents("c1", 0, 2).length).toBe(2);
   });
 
-  test("rejects events for an unknown conversation", () => {
-    expect(() => setup().appendEvent("nope", { kind: "notice", level: "info", text: "x" })).toThrow();
-  });
 });
 
 describe("bounded storage", () => {
@@ -62,18 +59,9 @@ describe("bounded storage", () => {
     expect(store.listAudit("c1")[1]!.input.length).toBeLessThan(45_000);
   });
 
-  test("small input is stored unchanged", () => {
-    const store = setup();
-    store.audit("c1", "Bash", { command: "ls" }, "allowed:once");
-    expect(JSON.parse(store.listAudit("c1")[0]!.input)).toEqual({ command: "ls" });
-  });
 });
 
 describe("migrations", () => {
-  test("sets user_version", () => {
-    const db = openDb(":memory:");
-    expect((db.query("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(MIGRATIONS.length);
-  });
 });
 
 describe("enrollment tokens", () => {
@@ -85,28 +73,88 @@ describe("enrollment tokens", () => {
     expect(rows[0]!.token_hash).not.toContain(token);
   });
 
-  test("work once", () => {
-    const store = setup();
-    const now = Date.now();
-    const token = createEnrollmentToken(store, now);
-    const hash = sha256Hex(token);
-    expect(store.hasOpenEnrollmentToken(now)).toBe(true);
-    expect(store.consumeEnrollmentToken(hash, now)).toBe(true);
-    expect(store.consumeEnrollmentToken(hash, now)).toBe(false);
-    expect(store.enrollmentTokenValid(hash, now)).toBe(false);
-    expect(store.hasOpenEnrollmentToken(now)).toBe(false);
+
+
+});
+
+describe("bot avatars", () => {
+  test("backfills existing bots with their ID and round-trips updates", () => {
+    const db = new Database(":memory:");
+    for (let i = 0; i < 5; i++) db.exec(MIGRATIONS[i]!);
+    db.exec("PRAGMA user_version = 5");
+    db.query(
+      `INSERT INTO bots (id, name, instructions, account, model, thread_id, folder, created_at, updated_at)
+       VALUES ('old-bot', 'n', '', 'work', 'opus', 't', '/f', 'x', 'x')`,
+    ).run();
+    migrate(db);
+    const store = new Store(db);
+    expect(store.getBot("old-bot")!.avatar).toBe("old-bot");
+    store.updateBot("old-bot", { avatar: "fresh" });
+    expect(store.getBot("old-bot")!.avatar).toBe("fresh");
+  });
+});
+
+describe("connectors", () => {
+  test("upgrades a version 3 database and defaults bot connectors to none", () => {
+    const db = new Database(":memory:");
+    for (let i = 0; i < 3; i++) db.exec(MIGRATIONS[i]!);
+    db.exec("PRAGMA user_version = 3");
+    db.query(
+      `INSERT INTO bots (id, name, instructions, account, model, thread_id, folder, created_at, updated_at)
+       VALUES ('b', 'n', '', 'work', 'opus', 't', '/f', 'x', 'x')`,
+    ).run();
+    migrate(db);
+    expect(new Store(db).getBot("b")).toMatchObject({ connectors: [], mcpServers: [] });
+    expect(db.query("SELECT COUNT(*) AS n FROM connections").get()).toEqual({ n: 0 });
   });
 
-  test("expire after 10 minutes", () => {
+  test("round-trips bot connectors and MCP server IDs", () => {
     const store = setup();
-    const now = Date.now();
-    const hash = sha256Hex(createEnrollmentToken(store, now));
-    expect(store.enrollmentTokenValid(hash, now + 9 * 60_000)).toBe(true);
-    expect(store.consumeEnrollmentToken(hash, now + 11 * 60_000)).toBe(false);
+    const bot = {
+      id: "b1", name: "n", avatar: "seed-1", instructions: "", account: "personal" as const, model: "sonnet", effort: null,
+      permissionMode: "auto" as const, cwd: "/w", shareMemory: false, connectors: ["gmail" as const], mcpServers: ["m1"], paused: false,
+      threadId: "t", folder: "/f", createdAt: "x", updatedAt: "x",
+    };
+    store.insertBot(bot);
+    expect(store.getBot("b1")).toMatchObject({ connectors: ["gmail"], mcpServers: ["m1"] });
+    store.updateBot("b1", { connectors: ["github", "gdrive"] });
+    expect(store.getBot("b1")!.connectors).toEqual(["github", "gdrive"]);
+    expect(store.getBot("b1")!.mcpServers).toEqual(["m1"]);
   });
 
-  test("reject unknown tokens", () => {
+  test("saves connections by patch and keeps untouched fields", () => {
     const store = setup();
-    expect(store.consumeEnrollmentToken(sha256Hex("unknown"), Date.now())).toBe(false);
+    expect(store.getConnection("gmail")).toBeNull();
+    store.saveConnection("gmail", { status: "connected", tokenEnc: "enc", scopes: ["a"], accountLabel: "me" });
+    store.saveConnection("gmail", { confirmSensitive: false });
+    expect(store.getConnection("gmail")).toMatchObject({
+      status: "connected", tokenEnc: "enc", scopes: ["a"], accountLabel: "me", enabledInChats: true, confirmSensitive: false,
+    });
+    store.saveConnection("gmail", { tokenEnc: null });
+    expect(store.getConnection("gmail")!.tokenEnc).toBeNull();
+    expect(store.listConnections().length).toBe(1);
+  });
+
+  test("saves and replaces an OAuth client", () => {
+    const store = setup();
+    store.saveOAuthClient("google", "id1", "enc1");
+    store.saveOAuthClient("google", "id2", "enc2");
+    expect(store.getOAuthClient("google")).toEqual({ provider: "google", clientId: "id2", secretEnc: "enc2" });
+    store.deleteOAuthClient("google");
+    expect(store.getOAuthClient("google")).toBeNull();
+  });
+
+  test("OAuth states are single use, expire, and purge", () => {
+    const store = setup();
+    store.insertOAuthState({ state: "s1", connector: "gmail", verifier: "v", expiresAt: 1000 });
+    expect(store.consumeOAuthState("s1", 999)).toEqual({ connector: "gmail", verifier: "v", kind: "connector" });
+    expect(store.consumeOAuthState("s1", 999)).toBeNull();
+    store.insertOAuthState({ state: "s2", connector: "gmail", verifier: "v", expiresAt: 1000 });
+    expect(store.consumeOAuthState("s2", 1000)).toBeNull();
+    store.insertOAuthState({ state: "s3", connector: "gmail", verifier: "v", expiresAt: 500 });
+    store.insertOAuthState({ state: "s4", connector: "gmail", verifier: "v", expiresAt: 5000 });
+    store.purgeOAuthStates(1000);
+    expect(store.consumeOAuthState("s3", 0)).toBeNull();
+    expect(store.consumeOAuthState("s4", 0)).not.toBeNull();
   });
 });

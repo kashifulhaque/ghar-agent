@@ -6,7 +6,9 @@ import { z } from "zod";
 import type { Publisher } from "../bus.ts";
 import type { Config } from "../config.ts";
 import type { ConversationInternals, Store } from "../db/store.ts";
+import { CONNECTOR_IDS } from "../connectors/registry.ts";
 import { UserError } from "../errors.ts";
+import { resolveFolder, tryResolveFolder } from "../folders.ts";
 import { log, logError } from "../log.ts";
 import type {
   Bot,
@@ -19,6 +21,7 @@ import type {
   Schedule,
 } from "../shared/protocol.ts";
 import type { AccountManager } from "./accounts.ts";
+import { handlerRequestInfo } from "./permissions.ts";
 import { describeSchedule, nextRun, scheduleError } from "./schedule.ts";
 import type { BotRuntime, SessionManager } from "./session.ts";
 
@@ -65,6 +68,11 @@ export function scheduleFromToolArgs(a: {
   return { kind: "once", at: a.once_at! };
 }
 
+function checkConnectors(ids: string[] | undefined): void {
+  const bad = ids?.find((id) => !(CONNECTOR_IDS as string[]).includes(id));
+  if (bad) throw new UserError(`"${bad}" isn't a connector.`);
+}
+
 export interface BotManagerDeps {
   cfg: Config;
   store: Store;
@@ -87,6 +95,7 @@ export class BotManager implements BotRuntime {
   private bus: Publisher;
   private now: () => Date;
   private timer?: ReturnType<typeof setInterval>;
+  private firstTick?: ReturnType<typeof setTimeout>;
   private publishTimer?: ReturnType<typeof setTimeout>;
 
   constructor(deps: BotManagerDeps) {
@@ -114,12 +123,15 @@ export class BotManager implements BotRuntime {
     this.timer = setInterval(() => this.tick(), this.cfg.schedulerTickMs);
     this.timer.unref?.();
     // Routines that came due while the server was down run once, on the first tick.
-    setTimeout(() => this.tick(), 2_000).unref?.();
+    this.firstTick = setTimeout(() => this.tick(), 2_000);
+    this.firstTick.unref?.();
   }
 
   stop(): void {
     if (this.timer) clearInterval(this.timer);
+    if (this.firstTick) clearTimeout(this.firstTick);
     this.timer = undefined;
+    this.firstTick = undefined;
   }
 
   /** Starts every due routine there is room for. The rest wait for a later tick. */
@@ -180,6 +192,8 @@ export class BotManager implements BotRuntime {
       model: bot.model,
       effort: bot.effort,
       permissionMode: bot.permissionMode,
+      // A folder that was deleted since the last change falls back to the workspace instead of blocking the routine.
+      cwd: tryResolveFolder(this.cfg, bot.cwd) ?? this.cfg.workspaceDir,
     });
     this.store.updateRoutine(r.id, {
       ...schedulePatch,
@@ -219,6 +233,9 @@ export class BotManager implements BotRuntime {
   }
 
   create(input: BotInput): BotSummary {
+    checkConnectors(input.connectors);
+    // A bot works in the workspace unless told otherwise. That keeps the standing instructions loading natively.
+    const cwd = input.cwd !== undefined ? resolveFolder(this.cfg, input.cwd) : this.cfg.workspaceDir;
     const id = crypto.randomUUID();
     const folder = join(this.botsDir, `${slugify(input.name)}-${id.slice(0, 6)}`);
     mkdirSync(folder, { recursive: true });
@@ -242,17 +259,22 @@ export class BotManager implements BotRuntime {
       model,
       effort: input.effort ?? null,
       permissionMode,
+      cwd,
     });
     const now = new Date().toISOString();
     this.store.insertBot({
       id,
       name: input.name,
+      avatar: input.avatar ?? crypto.randomUUID().slice(0, 8),
       instructions: input.instructions,
       account,
       model,
       effort: input.effort ?? null,
       permissionMode,
+      cwd,
       shareMemory: input.shareMemory ?? false,
+      connectors: [...new Set(input.connectors ?? [])],
+      mcpServers: [...new Set(input.mcpServers ?? [])],
       paused: false,
       threadId: thread.id,
       folder,
@@ -265,7 +287,19 @@ export class BotManager implements BotRuntime {
 
   async update(id: string, patch: Partial<BotInput> & { paused?: boolean }): Promise<BotSummary> {
     const before = this.requireBot(id);
-    const bot = this.store.updateBot(id, patch)!;
+    checkConnectors(patch.connectors);
+    // Check the folder and the thread before anything is saved, so a refused change leaves the bot as it was.
+    const cwd = patch.cwd !== undefined ? resolveFolder(this.cfg, patch.cwd) : undefined;
+    const cwdChanged = cwd !== undefined && cwd !== before.cwd;
+    if (cwdChanged && this.sessions.isBusy(before.threadId)) {
+      throw new UserError("Stop the bot's running turn before you change its working folder.");
+    }
+    const bot = this.store.updateBot(id, {
+      ...patch,
+      ...(cwd !== undefined && { cwd }),
+      ...(patch.connectors && { connectors: [...new Set(patch.connectors)] }),
+      ...(patch.mcpServers && { mcpServers: [...new Set(patch.mcpServers)] }),
+    })!;
     if (patch.shareMemory) this.ensureShared();
     // The thread follows the bot's settings. Its header can still change them for the thread alone.
     const threadId = bot.threadId;
@@ -286,9 +320,29 @@ export class BotManager implements BotRuntime {
     if (patch.permissionMode && patch.permissionMode !== before.permissionMode) {
       await tryApply("mode", () => this.sessions.setPermissionMode(threadId, patch.permissionMode!));
     }
+    if (cwdChanged) {
+      // The thread moves to the new folder with its transcript. Runs keep the folder they started in,
+      // and new runs use the new one. Idle queries close so the next message reads the new folder.
+      this.sessions.setCwd(threadId, cwd!);
+      for (const c of this.store.listBotConversations(id, "run", 10_000)) {
+        if (!this.sessions.isBusy(c.id)) this.sessions.closeLive(c.id);
+      }
+    }
     // Instructions, memory sharing, and the name live in the prompt, which a query reads at start.
     if (patch.instructions !== undefined || patch.shareMemory !== undefined || patch.name !== undefined) {
       if (!this.sessions.isBusy(threadId)) this.sessions.closeLive(threadId);
+    }
+    // Tools load at query start, so a changed tool list closes the bot's idle queries, runs included.
+    const sameList = (a: string[], b: string[]) => a.length === b.length && a.every((x) => b.includes(x));
+    if (
+      (patch.connectors && !sameList(patch.connectors, before.connectors)) ||
+      (patch.mcpServers && !sameList(patch.mcpServers, before.mcpServers))
+    ) {
+      for (const kind of ["bot", "run"] as const) {
+        for (const c of this.store.listBotConversations(id, kind, 10_000)) {
+          if (!this.sessions.isBusy(c.id)) this.sessions.closeLive(c.id);
+        }
+      }
     }
     this.publish();
     return this.summary(this.requireBot(id));
@@ -485,7 +539,10 @@ export class BotManager implements BotRuntime {
       bot.instructions.trim(),
       "## How you work",
       [
-        `- Your folder is ${bot.folder}. Keep files you make there.`,
+        `- Your folder is ${bot.folder}. Keep your own notes and files there.`,
+        bot.cwd === bot.folder
+          ? "- Your working folder is the same folder."
+          : `- Your working folder is ${bot.cwd}. Commands run there, and your project files are there.`,
         `- Your memory is ${memoryPath}. It is loaded into every session of yours, so keep durable facts, ` +
           "preferences, and the state of ongoing work there. Keep it under about 150 lines: rewrite stale entries " +
           "instead of adding new ones.",
@@ -586,7 +643,7 @@ export class BotManager implements BotRuntime {
             days: z.array(z.number().int().min(0).max(6)).optional().describe("With daily_at: 0 = Sunday ... 6 = Saturday"),
             once_at: z.string().optional().describe("ISO 8601 date and time"),
           },
-          async (a) => {
+          async (a, extra) => {
             let schedule: Schedule;
             try {
               schedule = scheduleFromToolArgs(a);
@@ -600,7 +657,7 @@ export class BotManager implements BotRuntime {
               when: describeSchedule(schedule),
               prompt: a.prompt,
               schedule,
-            });
+            }, handlerRequestInfo(extra));
             if (decision.behavior !== "allow") {
               return { ...text(decision.message || "The user didn't approve the routine."), isError: true };
             }

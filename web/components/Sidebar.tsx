@@ -27,11 +27,12 @@ export function ConversationList() {
           Chats
         </button>
         <button type="button" role="tab" aria-selected={tab === "bots"} class={tab === "bots" ? "on" : ""} onClick={() => (nav.value = "bots")}>
-          Bots{bots.value.length > 0 && <span class="num muted"> {bots.value.length}</span>}
+          Bots
+          {bots.value.length > 0 && <span class="nav-count mono num">{bots.value.length}</span>}
           {needBots && <span class="nav-alert" aria-label="A bot needs you" />}
         </button>
       </div>
-      {tab === "chats" ? <ChatList /> : <BotList />}
+      {tab === "bots" ? <BotList /> : <ChatList />}
     </div>
   );
 }

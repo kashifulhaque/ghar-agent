@@ -7,6 +7,12 @@ import {
   activeAccount,
   activeBot,
   connState,
+  closeView,
+  conversations,
+  folderOpen,
+  pendingCwd,
+  connectorsView,
+  mcpView,
   contextOpen,
   openBot,
   setPermissionMode,
@@ -20,10 +26,13 @@ import {
   sidebarOpen,
   switchAccount,
 } from "../lib/store.ts";
+import { BotAvatar } from "./BotAvatar.tsx";
 import { Icon } from "./Icon.tsx";
 import { useMedia } from "./hooks.ts";
 import { resetOf } from "./Quota.tsx";
 import { effortLabel } from "../lib/timeline.ts";
+import { terminalView } from "../lib/terminal.ts";
+import { shortPath, tildePath } from "../lib/folders.ts";
 
 function Pop({
   label,
@@ -402,6 +411,30 @@ function AccountPicker({ conv }: { conv: Conversation }) {
   );
 }
 
+/** The working folder. Opens the folder sheet, which Shell renders. Without a chat yet, it sets the folder the next chat starts in. */
+function FolderChip({ conv }: { conv: Conversation | null }) {
+  const lastChat = conversations.value.filter((c) => c.kind === "chat" && !c.archived).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
+  const cwd = conv?.cwd ?? pendingCwd.value ?? lastChat?.cwd ?? null;
+  const busy = conv?.state === "running" || conv?.state === "waiting_approval";
+  const text = cwd ? shortPath(cwd, 16) : "Folder";
+  return (
+    <button
+      type="button"
+      class="chip folder"
+      disabled={busy}
+      aria-haspopup="dialog"
+      aria-label={cwd ? `Working folder: ${tildePath(cwd)}. ${busy ? "Stop the turn to change it" : "Change folder"}` : "Choose a working folder"}
+      title={cwd ? tildePath(cwd) : undefined}
+      onClick={() => (folderOpen.value = true)}
+    >
+      <span class="chip-t">
+        <Icon name="folder" size={14} />
+        <span>{text}</span>
+      </span>
+    </button>
+  );
+}
+
 function Meter({ label, w }: { label: string; w?: { utilization: number; status: string; resetsAt?: number } }) {
   if (!w) return null;
   const u = Math.min(1, Math.max(0, w.utilization));
@@ -432,14 +465,21 @@ export function Header({ conv }: { conv: Conversation | null }) {
         <button type="button" class="iconbtn narrow-only" aria-label="Conversations and bots" onClick={() => (sidebarOpen.value = true)}>
           <Icon name="menu" size={22} />
         </button>
+        {!conv && !pageBot && (connectorsView.value || mcpView.value || terminalView.value) && (
+          <button type="button" class="head-back narrow-only" onClick={closeView} aria-label="Back to chats">
+            <Icon name="left" size={16} />
+            <span class="mono">Chats</span>
+          </button>
+        )}
         {bot && (
           <button type="button" class="head-back" onClick={() => openBot(bot.id)} aria-label={`Back to ${bot.name}`}>
             <Icon name="left" size={16} />
+            <BotAvatar seed={bot.avatar} size={20} />
             <span class="mono">{bot.name}</span>
           </button>
         )}
         <h1 class="head-title" title={conv?.title}>
-          {conv ? (conv.kind === "bot" ? "Thread" : conv.title || "Untitled") : pageBot ? "Bots" : "Claude bot"}
+          {conv ? (conv.kind === "bot" ? "Thread" : conv.title || "Untitled") : pageBot ? "Bots" : connectorsView.value ? "Connectors" : mcpView.value ? "MCP servers" : terminalView.value ? "Terminal" : "Claude bot"}
         </h1>
         <button type="button" class="iconbtn narrow-only" aria-label="New conversation" onClick={() => void newConversation()}>
           <Icon name="plus" size={22} />
@@ -454,6 +494,7 @@ export function Header({ conv }: { conv: Conversation | null }) {
             <AccountPicker conv={conv} />
             <ModelPicker conv={conv} />
             <ModePicker conv={conv} />
+            {conv.kind !== "run" && <FolderChip conv={conv} />}
             <ContextChip conv={conv} />
             {acct && (
               <span class="meters">
@@ -463,6 +504,7 @@ export function Header({ conv }: { conv: Conversation | null }) {
             )}
           </>
         )}
+        {!conv && !pageBot && !connectorsView.value && !mcpView.value && !terminalView.value && <FolderChip conv={null} />}
         <span class={`conn mono ${cs}`} role="status">
           <span class="dot" aria-hidden="true" />
           <span class="conn-t">{cs === "open" ? "Live" : cs === "connecting" ? "Connecting" : "Offline"}</span>

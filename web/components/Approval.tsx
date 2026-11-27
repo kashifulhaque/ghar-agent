@@ -1,6 +1,8 @@
 import { useState } from "preact/hooks";
 import type { Approval, UiEvent } from "../../src/shared/protocol.ts";
 import { decide, deciding, pendingForActive } from "../lib/store.ts";
+import { parseConnectorTool } from "../lib/connectors.ts";
+import { parseMcpTool } from "../lib/mcp.ts";
 import { Icon, toolIconName } from "./Icon.tsx";
 import { Collapse } from "./Collapse.tsx";
 import { ToolInput } from "./ToolInput.tsx";
@@ -18,6 +20,7 @@ function outcome(r: Resolved): string {
 /** The record in the stream. Pending ones point to the panel above the input. */
 export function ApprovalRecord({ approval, resolved }: { approval: Approval; resolved?: Resolved }) {
   const [open, setOpen] = useState(false);
+  const conn = parseConnectorTool(approval.tool) ?? parseMcpTool(approval.tool);
   const state = resolved ? resolved.decision : approval.status === "pending" ? "pending" : approval.status;
   return (
     <div class={`appr-rec ${state}`}>
@@ -26,7 +29,7 @@ export function ApprovalRecord({ approval, resolved }: { approval: Approval; res
           <Icon name="shield" size={17} />
         </span>
         <span class="tool-name mono">Approval</span>
-        <span class="tool-sum">{approval.tool}: {approval.title}</span>
+        <span class="tool-sum">{conn ? `${conn.label} · ${conn.action}` : approval.tool}: {approval.title}</span>
         <span class="tool-meta">
           <span class={`stat ${state === "allowed" ? "done" : state === "pending" ? "waiting" : state === "denied" ? "error" : "stopped"}`}>
             <StatusGlyph st={state === "allowed" ? "done" : state === "pending" ? "waiting" : state === "denied" ? "error" : "stopped"} />
@@ -57,13 +60,14 @@ export function ApprovalPanel() {
   const isDeny = denying === a.id;
   const plan = a.tool === "ExitPlanMode" ? String(a.input.plan ?? "") : null;
   const routine = a.tool === "mcp__bot__schedule_routine";
+  const conn = parseConnectorTool(a.tool) ?? parseMcpTool(a.tool);
 
   return (
     <section class="appr-panel" aria-labelledby="appr-title">
       <div class="appr-top">
         <p class="eyebrow" id="appr-title">
-          <Icon name={plan !== null ? "list" : routine ? "clock" : toolIconName(a.tool)} size={15} />{" "}
-          {plan !== null ? "Plan ready for review" : routine ? "The bot wants a new routine" : `${a.tool} needs approval`}
+          <Icon name={plan !== null ? "list" : routine ? "clock" : (conn?.icon ?? toolIconName(a.tool))} size={15} />{" "}
+          {plan !== null ? "Plan ready for review" : routine ? "The bot wants a new routine" : `${conn ? `${conn.label} · ${conn.action}` : a.tool} needs approval`}
           {list.length > 1 && <span class="num"> · 1 of {list.length}</span>}
         </p>
       </div>

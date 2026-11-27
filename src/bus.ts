@@ -1,4 +1,6 @@
-import type { AccountState, BotSummary, Conversation, ServerMessage, StoredEvent } from "./shared/protocol.ts";
+import type { AccountState, BotSummary, ConnectorsState, Conversation, McpServer, ServerMessage, StoredEvent } from "./shared/protocol.ts";
+
+import type { TerminalSession } from "./shared/protocol.ts";
 
 /** What the agent runtime needs to tell connected browsers. The WebSocket hub implements it. */
 export interface Publisher {
@@ -7,6 +9,12 @@ export interface Publisher {
   conversation(conversation: Conversation): void;
   accounts(accounts: AccountState[]): void;
   bots(bots: BotSummary[]): void;
+  /** Optional so test fakes that ignore connectors keep working. */
+  connectors?(state: ConnectorsState): void;
+  /** Optional for the same reason. */
+  mcpServers?(servers: McpServer[]): void;
+  /** Optional for the same reason. */
+  terminals?(terminals: TerminalSession[]): void;
   error(message: string, conversationId?: string): void;
 }
 
@@ -32,6 +40,15 @@ export class Bus implements Publisher {
   bots(bots: BotSummary[]): void {
     for (const l of this.listeners) l.bots(bots);
   }
+  connectors(state: ConnectorsState): void {
+    for (const l of this.listeners) l.connectors?.(state);
+  }
+  mcpServers(servers: McpServer[]): void {
+    for (const l of this.listeners) l.mcpServers?.(servers);
+  }
+  terminals(terminals: TerminalSession[]): void {
+    for (const l of this.listeners) l.terminals?.(terminals);
+  }
   error(message: string, conversationId?: string): void {
     for (const l of this.listeners) l.error(message, conversationId);
   }
@@ -39,8 +56,8 @@ export class Bus implements Publisher {
 
 /** Strips internal fields so a conversation matches the protocol type. */
 export function toProtocolConversation<T extends Conversation>(c: T): Conversation {
-  const { id, title, account, model, effort, thinkingDisplay, permissionMode, kind, botId, context, state, live, pinned, archived, lastSeq, costUsd, createdAt, updatedAt } = c;
-  return { id, title, account, model, effort, thinkingDisplay, permissionMode, kind, botId, context, state, live, pinned, archived, lastSeq, costUsd, createdAt, updatedAt };
+  const { id, title, account, model, effort, thinkingDisplay, permissionMode, cwd, kind, botId, context, state, live, pinned, archived, lastSeq, costUsd, createdAt, updatedAt } = c;
+  return { id, title, account, model, effort, thinkingDisplay, permissionMode, cwd, kind, botId, context, state, live, pinned, archived, lastSeq, costUsd, createdAt, updatedAt };
 }
 
 export type { ServerMessage };

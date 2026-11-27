@@ -4,6 +4,8 @@ import { fmtDuration, toolSummary } from "../lib/format.ts";
 import { langFromPath } from "../lib/highlight.ts";
 import { Collapse } from "./Collapse.tsx";
 import { Hl } from "./Hl.tsx";
+import { parseConnectorTool } from "../lib/connectors.ts";
+import { parseMcpTool } from "../lib/mcp.ts";
 import { Icon, toolIconName } from "./Icon.tsx";
 import { Markdown } from "./Markdown.tsx";
 import { ThinkingBlock } from "./ThinkingBlock.tsx";
@@ -99,6 +101,7 @@ export function ToolCard({ block, ctx, nested = false }: { block: ToolBlock; ctx
       ? now - started
       : NaN;
   const steps = block.children.filter((c) => c.kind === "tool").length;
+  const conn = parseConnectorTool(use.name) ?? parseMcpTool(use.name);
   const subType = typeof use.input.subagent_type === "string" ? use.input.subagent_type : "";
 
   return (
@@ -108,12 +111,14 @@ export function ToolCard({ block, ctx, nested = false }: { block: ToolBlock; ctx
         class="tool-head"
         aria-expanded={open}
         onClick={() => setOpen(!open)}
-        aria-label={`${use.name}${summary ? `: ${summary}` : ""}. ${STATUS_LABEL[st]}.`}
+        aria-label={`${conn ? `${conn.label}, ${conn.action}` : use.name}${summary ? `: ${summary}` : ""}. ${STATUS_LABEL[st]}.`}
       >
         <span class="tool-ico">
-          <Icon name={toolIconName(use.name)} size={17} />
+          <Icon name={conn?.icon ?? toolIconName(use.name)} size={17} />
         </span>
-        <span class="tool-name mono">{isSub && subType ? subType : use.name.replace(/^mcp__/, "").replace(/__/g, " · ")}</span>
+        <span class="tool-name mono">
+          {isSub && subType ? subType : conn ? `${conn.label} · ${conn.action}` : use.name.replace(/^mcp__/, "").replace(/__/g, " · ")}
+        </span>
         {isSub && <span class="tag">Haiku</span>}
         <span class="tool-sum">{summary}</span>
         <span class="tool-meta">

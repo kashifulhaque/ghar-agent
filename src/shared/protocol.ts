@@ -62,6 +62,7 @@ export interface Conversation {
   effort: EffortLevel | null; // null means the model's default
   thinkingDisplay: ThinkingDisplay;
   permissionMode: PermissionMode;
+  cwd: string; // absolute real path of the folder the agent works in
   kind: ConversationKind;
   botId: string | null; // set for "bot" and "run" conversations
   context: ContextUsage | null; // last snapshot; null before the first turn
@@ -168,6 +169,7 @@ export type UiEvent =
   | { kind: "effort_changed"; effort: EffortLevel | null }
   | { kind: "thinking_display_changed"; display: ThinkingDisplay }
   | { kind: "account_switched"; from: Account; to: Account }
+  | { kind: "cwd_changed"; from: string; to: string } // absolute paths
   | { kind: "permission_mode_changed"; mode: PermissionMode; requested?: PermissionMode }
   // A bot's report, from its notify tool. In a bot's main thread it also links the run it came from.
   | { kind: "bot_report"; report: BotReport }
@@ -212,12 +214,16 @@ export interface BotReport {
 export interface Bot {
   id: string;
   name: string;
+  avatar: string; // seed for the generated avatar
   instructions: string; // standing instructions, the bot's role
   account: Account;
   model: string;
   effort: EffortLevel | null;
   permissionMode: PermissionMode; // for its thread and new runs
+  cwd: string; // absolute path of the folder its thread and new runs work in; defaults to the workspace
   shareMemory: boolean; // reads and writes the shared memory, and sees other sharing bots' reports
+  connectors: ConnectorId[]; // connectors this bot may use; only connected ones load
+  mcpServers: string[]; // IDs of custom MCP servers this bot may use; only enabled, working ones load
   paused: boolean; // paused bots run no routines
   threadId: string; // its main conversation
   folder: string; // absolute path of its folder on the server
@@ -232,6 +238,133 @@ export interface BotSummary extends Bot {
   activeRuns: number; // run conversations that are running or waiting
   state: ConversationState; // of the main thread
 }
+
+// ---- Connectors: OAuth-linked services whose tools the agent can call. ----
+
+export type ConnectorId = "gmail" | "gcalendar" | "gdrive" | "github";
+export type OAuthProvider = "google" | "github";
+
+// "read": runs without asking. "write": follows the conversation's permission mode.
+// "sensitive" (send, delete, share, merge): asks in every mode while confirmSensitive is on;
+// otherwise it behaves like "write".
+export type ToolRisk = "read" | "write" | "sensitive";
+
+export interface ConnectorTool {
+  name: string; // without the prefix; the SDK name is mcp__<connectorId>__<name>
+  description: string;
+  risk: ToolRisk;
+}
+
+export interface Connector {
+  id: ConnectorId;
+  name: string; // "Gmail"
+  description: string; // one line for the card
+  provider: OAuthProvider;
+  configured: boolean; // the provider's OAuth client ID and secret are set
+  status: "disconnected" | "connected" | "error"; // "error": the token stopped working; reconnect
+  accountLabel: string | null; // the connected account, for example an email address or GitHub login
+  scopes: string[]; // granted scopes
+  enabledInChats: boolean; // ordinary chats get its tools; bots choose their own list
+  confirmSensitive: boolean;
+  error: string | null;
+  connectedAt: string | null; // ISO 8601
+  tools: ConnectorTool[];
+}
+
+// An OAuth client the owner registers once per provider (Google Cloud, GitHub).
+export interface OAuthProviderInfo {
+  provider: OAuthProvider;
+  label: string; // "Google" or "GitHub"
+  configured: boolean;
+  source: "env" | "ui" | null; // env vars win over values saved in the UI
+  clientId: string | null; // shown so the owner can recognize it; the secret never leaves the server
+  redirectUri: string; // what to register at the provider
+  setupUrl: string; // where to create the client
+}
+
+export interface ConnectorsState {
+  connectors: Connector[];
+  providers: OAuthProviderInfo[];
+}
+
+// ---- Custom MCP servers: any MCP server the owner adds, remote or a local command. ----
+
+export type McpTransport = "http" | "sse" | "stdio";
+
+// "none": no auth. "headers": fixed headers, for example an API key. "oauth": the MCP
+// authorization flow (discovery, dynamic client registration, PKCE), done through the browser.
+export type McpAuth = "none" | "headers" | "oauth";
+
+export interface McpToolInfo {
+  name: string;
+  description: string;
+  autoApprove: boolean; // runs without asking; otherwise the call follows the permission mode
+}
+
+export interface McpServer {
+  id: string; // server-generated
+  name: string; // lowercase slug; tools are mcp__<name>__<tool>. Not "bot" or a connector ID.
+  label: string; // display name
+  transport: McpTransport;
+  url: string | null; // http and sse
+  command: string | null; // stdio: the executable
+  args: string[]; // stdio
+  auth: McpAuth;
+  headerNames: string[]; // names only; values stay on the server
+  envNames: string[]; // stdio env var names only; values stay on the server
+  enabledInChats: boolean;
+  enabled: boolean; // off: never loads
+  status: "unknown" | "ok" | "needs_auth" | "error";
+  error: string | null;
+  tools: McpToolInfo[]; // from the last successful check; empty before one
+  checkedAt: string | null; // ISO 8601
+  createdAt: string;
+}
+
+export interface McpServerInput {
+  label: string;
+  name?: string; // derived from label when missing
+  transport: McpTransport;
+  url?: string;
+  command?: string;
+  args?: string[];
+  auth?: McpAuth;
+  // Values to set. A key with null removes that header or variable; missing keys stay as they are.
+  headers?: Record<string, string | null>;
+  env?: Record<string, string | null>;
+  enabledInChats?: boolean;
+  enabled?: boolean;
+}
+
+// ---- Terminal: interactive shells on the server, in the browser. ----
+
+export interface TerminalSession {
+  id: string;
+  title: string; // "zsh 1", or what the shell sets with an OSC title sequence
+  cwd: string; // where it started
+  cols: number;
+  rows: number;
+  alive: boolean; // false after the shell exits; the scrollback stays until closed
+  exitCode: number | null;
+  attached: number; // open sockets
+  createdAt: string;
+  lastActiveAt: string;
+}
+
+// Terminal socket: /api/terminals/:id/socket (cookie auth, same-origin Origin check).
+// Server -> client: binary frames are raw PTY output (UTF-8). On connect the server first sends the
+// saved scrollback (up to 256 KB) as binary, then a text frame {"type":"ready"}. Other text frames
+// are TerminalServerFrame JSON. Client -> server: TerminalClientFrame JSON text frames.
+export type TerminalClientFrame =
+  | { type: "input"; data: string }
+  | { type: "resize"; cols: number; rows: number }
+  | { type: "ping" };
+
+export type TerminalServerFrame =
+  | { type: "ready" }
+  | { type: "title"; title: string }
+  | { type: "exit"; code: number | null }
+  | { type: "pong" };
 
 export interface StoredEvent {
   seq: number;
@@ -276,6 +409,9 @@ export type ServerMessage =
   | { type: "conversation"; conversation: Conversation } // created or changed
   | { type: "accounts"; accounts: AccountState[] }
   | { type: "bots"; bots: BotSummary[] } // the whole list, after any bot, routine, or report change
+  | { type: "connectors"; state: ConnectorsState } // after any connect, disconnect, or setting change
+  | { type: "mcp_servers"; servers: McpServer[] } // the whole list, after any change or check
+  | { type: "terminals"; terminals: TerminalSession[] } // the whole list, after open, exit, close, or title change
   | { type: "error"; message: string; conversationId?: string }
   | { type: "pong"; t: number };
 
@@ -290,8 +426,14 @@ export type ServerMessage =
 // POST   /api/auth/register/verify       body: { token, label?, response: RegistrationResponseJSON } -> { ok: true }
 // POST   /api/auth/logout                -> { ok: true }
 // GET    /api/conversations              -> Conversation[] (newest first, archived excluded unless ?archived=1)
-// POST   /api/conversations              body: { model?, account?, effort?, thinkingDisplay?, permissionMode? } -> Conversation
-// PATCH  /api/conversations/:id          body: { title?, pinned?, archived? } -> Conversation
+// POST   /api/conversations              body: { model?, account?, effort?, thinkingDisplay?, permissionMode?, cwd? } -> Conversation
+//                                        (cwd defaults to the folder the last chat used, or the workspace)
+// PATCH  /api/conversations/:id          body: { title?, pinned?, archived?, cwd? } -> Conversation
+//                                        (cwd moves the session's transcript to the new folder; 400 while a turn runs
+//                                        or when the folder isn't allowed)
+// GET    /api/folders?path=<abs>         -> FolderListing (subfolders only; 400 when the folder isn't allowed.
+//                                        Without path, lists the folder the last chat used, or the workspace;
+//                                        ?start=workspace lists the workspace instead)
 // GET    /api/conversations/:id/events   ?after=<seq>&limit=<n> -> StoredEvent[]
 // GET    /api/approvals                  -> Approval[] (pending only)
 // GET    /api/accounts                   -> AccountState[]
@@ -311,6 +453,31 @@ export type ServerMessage =
 // PATCH  /api/routines/:id               body: Partial<RoutineInput> & { enabled? } -> Routine
 // DELETE /api/routines/:id               -> { ok: true }
 // POST   /api/routines/:id/run           -> { conversationId } (runs now)
+// GET    /api/connectors                 -> ConnectorsState
+// PUT    /api/connectors/providers/:provider  body: { clientId, clientSecret } -> ConnectorsState
+// DELETE /api/connectors/providers/:provider  -> ConnectorsState (removes UI-saved values only)
+// POST   /api/connectors/:id/connect     -> { url } (the provider's consent page; the UI navigates there)
+// GET    /api/connectors/oauth/callback  ?code&state (public: the SameSite=Strict cookie isn't sent on
+//                                         the provider's redirect, so the single-use state authorizes it)
+//                                         -> 303 redirect to /?view=connectors&connected=<id>
+//                                         or /?view=connectors&connectError=<message>
+// PATCH  /api/connectors/:id             body: { enabledInChats?, confirmSensitive? } -> Connector
+// DELETE /api/connectors/:id             -> Connector (disconnects and revokes the token at the provider)
+// POST   /api/connectors/:id/test        -> { ok: boolean; accountLabel?: string; error?: string }
+// GET    /api/mcp-servers                -> McpServer[]
+// POST   /api/mcp-servers                body: McpServerInput -> McpServer (checks it right away)
+// PATCH  /api/mcp-servers/:id            body: Partial<McpServerInput> -> McpServer
+// DELETE /api/mcp-servers/:id            -> { ok: true } (revokes OAuth tokens when it can)
+// POST   /api/mcp-servers/:id/check      -> McpServer (connects, lists tools, updates status)
+// POST   /api/mcp-servers/:id/connect    -> { url } (OAuth servers: the consent page; it returns through
+//                                         /api/connectors/oauth/callback to /?view=mcp&connected=<id>
+//                                         or /?view=mcp&connectError=<message>)
+// PUT    /api/mcp-servers/:id/tools/:tool  body: { autoApprove: boolean } -> McpServer
+// GET    /api/terminals                  -> TerminalSession[]
+// POST   /api/terminals                  body: { cwd?, cols, rows } -> TerminalSession (starts a login shell)
+// PATCH  /api/terminals/:id              body: { title } -> TerminalSession
+// DELETE /api/terminals/:id              -> { ok: true } (kills the shell and drops the scrollback)
+// GET    /api/terminals/:id/socket       WebSocket upgrade; see TerminalClientFrame
 // GET    /api/push/key                   -> { publicKey: string | null } (VAPID; null if push is off)
 // POST   /api/push/subscribe             body: PushSubscriptionJSON -> { ok: true }
 // POST   /api/push/unsubscribe           body: { endpoint } -> { ok: true }
@@ -324,12 +491,33 @@ export type ServerMessage =
 
 export interface BotInput {
   name: string;
+  avatar?: string; // seed; the server picks a random one when omitted
   instructions: string;
   account?: Account;
   model?: string;
   effort?: EffortLevel | null;
   permissionMode?: PermissionMode;
+  cwd?: string; // absolute; defaults to the workspace
   shareMemory?: boolean;
+  connectors?: ConnectorId[];
+  mcpServers?: string[];
+}
+
+// One folder in a listing, with the real path that "Use this folder" sends back.
+export interface FolderEntry {
+  name: string;
+  path: string;
+  hidden: boolean; // the name starts with "."; hidden folders come last
+}
+
+export interface FolderListing {
+  path: string; // absolute real path
+  name: string; // last segment, for the sheet title
+  parent: string | null; // null when the parent can't be a working folder
+  entries: FolderEntry[]; // subfolders only, at most 500
+  truncated: boolean;
+  shortcuts: { label: string; path: string }[]; // Home and Workspace
+  recents: string[]; // folders chats and bots used lately, newest first
 }
 
 export interface RoutineInput {

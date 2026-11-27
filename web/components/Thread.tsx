@@ -4,9 +4,10 @@ import { fmtCost, fmtDuration } from "../lib/format.ts";
 
 const fmtClockIso = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
 import { buildBlocks, effortLabel, type Block } from "../lib/timeline.ts";
-import { activeId, convData, deltas, models, pending, selectConversation, thinkDeltas } from "../lib/store.ts";
+import { activeId, bots, convData, deltas, models, pending, selectConversation, thinkDeltas } from "../lib/store.ts";
 import { ApprovalRecord } from "./Approval.tsx";
 import { AttachmentList } from "./Attachments.tsx";
+import { BotAvatar } from "./BotAvatar.tsx";
 import { EmptyState } from "./EmptyState.tsx";
 import { Icon } from "./Icon.tsx";
 import { Markdown } from "./Markdown.tsx";
@@ -251,7 +252,7 @@ function BlockView({ b, ctx, enter }: { b: Block; ctx: ToolCtx; enter: boolean }
       );
     case "divider":
       return (
-        <div class={`divider mono${e}`} role="separator" aria-label={b.text}>
+        <div class={`divider mono${e}${b.keepCase ? " keep-case" : ""}`} role="separator" aria-label={b.text}>
           <span>
             {b.text}
             {b.link && (
@@ -268,12 +269,16 @@ function BlockView({ b, ctx, enter }: { b: Block; ctx: ToolCtx; enter: boolean }
     case "report": {
       const r = b.ev.report;
       const fromRun = r.conversationId !== activeId.value;
+      const reportBot = bots.value.find((x) => x.id === r.botId);
       return (
         <article class={`report ${r.level}${e}`} aria-label={`Report: ${r.title}`}>
           <header class="report-head">
+            <span class="report-who">
+              {reportBot && <BotAvatar seed={reportBot.avatar} size={22} />}
             <span class="eyebrow">
               {r.level === "action" ? "Needs you" : r.level === "warning" ? "Warning" : r.level === "success" ? "Done" : "Report"}
               <span class="num"> · {fmtClockIso(b.at)}</span>
+            </span>
             </span>
             {fromRun && (
               <button type="button" class="link report-run" onClick={() => selectConversation(r.conversationId, { keepBot: true })}>

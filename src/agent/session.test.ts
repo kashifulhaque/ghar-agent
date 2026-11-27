@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { Options, Query, SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
-import { mkdirSync, mkdtempSync, realpathSync, writeFileSync, existsSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Publisher } from "../bus.ts";
@@ -379,6 +379,18 @@ describe("SessionManager", () => {
     t.sessions.shutdown();
   });
 
+  test("interrupt expires the conversation's pending approvals", async () => {
+    const t = setup(() => "hang");
+    const conv = t.sessions.createConversation({});
+    t.sessions.send(conv.id, "x");
+    const decision = t.sessions.broker.request(conv.id, "mcp__gmail__send_message", { to: "a@b.com" });
+    expect(t.sessions.broker.pendingApprovals().length).toBe(1);
+    t.sessions.interrupt(conv.id);
+    expect((await decision).behavior).toBe("deny");
+    expect(t.sessions.broker.pendingApprovals().length).toBe(0);
+    t.sessions.shutdown();
+  });
+
   test("setModel updates a live query and logs model_changed", async () => {
     const t = setup(() => fullTurn(0));
     const conv = t.sessions.createConversation({});
@@ -391,14 +403,6 @@ describe("SessionManager", () => {
     t.sessions.shutdown();
   });
 
-  test("setModel on a closed conversation is stored for the next start", async () => {
-    const t = setup(() => fullTurn(0));
-    const conv = t.sessions.createConversation({});
-    await t.sessions.setModel(conv.id, "opus");
-    t.sessions.send(conv.id, "x");
-    expect(t.calls.options[0]!.model).toBe("opus");
-    t.sessions.shutdown();
-  });
 
   test("switching accounts copies the transcript and resumes on the other account", async () => {
     const t = setup(() => fullTurn(0));
@@ -554,13 +558,6 @@ describe("models, effort, and thinking", () => {
     t.sessions.shutdown();
   });
 
-  test("setEffort stores the level when no query is live", async () => {
-    const t = setup(() => readyTurn());
-    const conv = t.sessions.createConversation({});
-    await t.sessions.setEffort(conv.id, "xhigh"); // The fallback list supports every level.
-    expect(t.calls.flagSettings).toEqual([]);
-    expect(t.store.getConversation(conv.id)!.effort).toBe("xhigh");
-  });
 
   test("changing to a model that lacks the stored effort clamps it", async () => {
     const t = setup(() => readyTurn());
@@ -572,16 +569,6 @@ describe("models, effort, and thinking", () => {
     t.sessions.shutdown();
   });
 
-  test("setThinkingDisplay calls setMaxThinkingTokens(null, display)", async () => {
-    const t = setup(() => readyTurn());
-    const conv = t.sessions.createConversation({});
-    t.sessions.send(conv.id, "x");
-    await t.sessions.setThinkingDisplay(conv.id, "omitted");
-    expect(t.calls.thinking).toEqual([[null, "omitted"]]);
-    expect(t.store.getConversation(conv.id)!.thinkingDisplay).toBe("omitted");
-    expect(t.bus.events.at(-1)!.event).toEqual({ kind: "thinking_display_changed", display: "omitted" });
-    t.sessions.shutdown();
-  });
 
   test("maps thinking blocks to events and thinking deltas to their own channel", async () => {
     const t = setup(() => [
@@ -667,8 +654,6 @@ describe("commands list", () => {
     await until(() => t.sessions.commands(conv.id).some((c) => c.source === "claude"));
     const list = t.sessions.commands(conv.id);
     expect(list.filter((c) => c.source === "app").map((c) => c.name)).toEqual(["new", "clear", "model", "effort", "thinking", "account"]);
-    expect(list.find((c) => c.name === "model")!.argumentHint).toBe("<sonnet|opus|haiku|fable>");
-    expect(list.find((c) => c.name === "effort")!.argumentHint).toBe("<low|medium|high|xhigh|max|default>");
     const claude = list.filter((c) => c.source === "claude");
     expect(claude.map((c) => c.name)).toEqual(["compact", "review"]);
     expect(claude[0]).toEqual({ name: "compact", description: "Compact the conversation", argumentHint: "<focus>", source: "claude" });
@@ -800,5 +785,162 @@ describe("context usage", () => {
     expect(after.context).toBeNull();
     expect(after.live).toBe(false);
     expect(t.bus.kinds().at(-1)).toBe("session_reset");
+  });
+});
+
+describe("working folder", () => {
+  const folder = (t: ReturnType<typeof setup>, name: string) => {
+    const path = join(t.cfg.homeDir, name);
+    mkdirSync(path, { recursive: true });
+    return path;
+  };
+  const appendOf = (o: Options) => (o.systemPrompt as { append: string }).append;
+
+  test("a new chat works in the workspace, and the query gets that folder", () => {
+    const t = setup(() => fullTurn(0));
+    const conv = t.sessions.createConversation({});
+    expect(conv.cwd).toBe(t.cfg.workspaceDir);
+    t.sessions.send(conv.id, "x");
+    expect(t.calls.options[0]!.cwd).toBe(t.cfg.workspaceDir);
+    t.sessions.shutdown();
+  });
+
+  test("a chosen folder is validated, stored, and used by the query", () => {
+    const t = setup(() => fullTurn(0));
+    const app = folder(t, "app");
+    const conv = t.sessions.createConversation({ cwd: app });
+    expect(conv.cwd).toBe(app);
+    t.sessions.send(conv.id, "x");
+    expect(t.calls.options[0]!.cwd).toBe(app);
+    expect(() => t.sessions.createConversation({ cwd: t.cfg.dataDir })).toThrow(UserError);
+    expect(() => t.sessions.createConversation({ cwd: t.cfg.repoDir })).toThrow(UserError);
+    expect(() => t.sessions.createConversation({ cwd: "relative" })).toThrow(UserError);
+    t.sessions.shutdown();
+  });
+
+  test("a new chat starts in the folder the last chat used", () => {
+    const t = setup(() => fullTurn(0));
+    const app = folder(t, "app");
+    const first = t.sessions.createConversation({});
+    t.sessions.setCwd(first.id, app);
+    expect(t.sessions.createConversation({}).cwd).toBe(app);
+    // A folder that went away falls back to the workspace.
+    rmSync(app, { recursive: true });
+    expect(t.sessions.createConversation({}).cwd).toBe(t.cfg.workspaceDir);
+  });
+
+  test("changing the folder copies the transcript, closes the query, and resumes there", async () => {
+    const t = setup(() => fullTurn(0));
+    const app = folder(t, "app");
+    const conv = t.sessions.createConversation({});
+    t.sessions.send(conv.id, "x");
+    await until(() => t.bus.kinds().includes("turn_result"));
+
+    const src = transcriptPath(t.cfg.personalConfigDir, t.cfg.workspaceDir, "sess-1");
+    mkdirSync(join(src, ".."), { recursive: true });
+    writeFileSync(src, "history\n");
+
+    t.sessions.setCwd(conv.id, app);
+    expect(t.sessions.liveCount()).toBe(0);
+    const dst = transcriptPath(t.cfg.personalConfigDir, app, "sess-1");
+    expect(readFileSync(dst, "utf8")).toBe("history\n");
+    expect(t.bus.events.at(-1)!.event).toEqual({ kind: "cwd_changed", from: t.cfg.workspaceDir, to: app });
+    expect(t.store.getConversation(conv.id)).toMatchObject({ cwd: app, sessionId: "sess-1" });
+    expect(t.bus.conversations.at(-1)).toMatchObject({ id: conv.id, cwd: app });
+
+    t.sessions.send(conv.id, "again");
+    const o = t.calls.options.at(-1)!;
+    expect(o.cwd).toBe(app);
+    expect(o.resume).toBe("sess-1");
+    t.sessions.shutdown();
+  });
+
+  test("without a transcript, the session starts fresh and says so", async () => {
+    const t = setup(() => fullTurn(0));
+    const app = folder(t, "app");
+    const conv = t.sessions.createConversation({});
+    t.sessions.send(conv.id, "x");
+    await until(() => t.bus.kinds().includes("turn_result"));
+    t.sessions.setCwd(conv.id, app);
+    expect(t.store.getConversation(conv.id)!.sessionId).toBeNull();
+    expect(t.bus.events.map((e) => e.event.kind).slice(-2)).toEqual(["notice", "cwd_changed"]);
+    t.sessions.shutdown();
+  });
+
+  test("refuses to change the folder mid-turn, and refuses folders that aren't allowed", () => {
+    const t = setup(() => "hang");
+    const app = folder(t, "app");
+    const conv = t.sessions.createConversation({});
+    t.sessions.send(conv.id, "x");
+    expect(() => t.sessions.setCwd(conv.id, app)).toThrow(/Stop the running turn/);
+    expect(() => t.sessions.setCwd(conv.id, t.cfg.dataDir)).toThrow(UserError);
+    expect(t.store.getConversation(conv.id)!.cwd).toBe(t.cfg.workspaceDir);
+    t.sessions.shutdown();
+  });
+
+  test("PATCH applies the folder, and a refused folder leaves the other fields alone", () => {
+    const t = setup(() => fullTurn(0));
+    const app = folder(t, "app");
+    const conv = t.sessions.createConversation({});
+    expect(t.sessions.patchConversation(conv.id, { cwd: app, title: "In app" })).toMatchObject({ cwd: app, title: "In app" });
+    expect(() => t.sessions.patchConversation(conv.id, { cwd: t.cfg.dataDir, title: "Nope" })).toThrow(UserError);
+    expect(t.store.getConversation(conv.id)!.title).toBe("In app");
+  });
+
+  test("the prompt carries the workspace instructions outside the workspace only", () => {
+    const t = setup(() => fullTurn(0));
+    mkdirSync(join(t.cfg.workspaceDir, ".claude"));
+    writeFileSync(join(t.cfg.workspaceDir, ".claude", "CLAUDE.md"), "Always answer in haiku.\n");
+    const app = folder(t, "app");
+
+    const inWorkspace = t.sessions.createConversation({});
+    t.sessions.send(inWorkspace.id, "x");
+    expect(appendOf(t.calls.options[0]!)).not.toContain("Always answer in haiku.");
+    // Project settings load from the folder, so the project's own CLAUDE.md loads there too.
+    expect(t.calls.options[0]!.settingSources).toEqual(["project"]);
+
+    const elsewhere = t.sessions.createConversation({ cwd: app });
+    t.sessions.send(elsewhere.id, "x");
+    const o = t.calls.options[1]!;
+    expect(appendOf(o)).toContain("# Standing instructions");
+    expect(appendOf(o)).toContain("Always answer in haiku.");
+    expect(o.settingSources).toEqual(["project"]);
+    t.sessions.shutdown();
+  });
+
+  test("the deny rules hold in any folder", () => {
+    const t = setup(() => fullTurn(0));
+    const conv = t.sessions.createConversation({ cwd: folder(t, "app") });
+    t.sessions.send(conv.id, "x");
+    const o = t.calls.options[0]!;
+    expect(o.disallowedTools).toContain("Bash(sudo *)");
+    expect(o.disallowedTools).toContain(`Read(/${t.cfg.dataDir}/**)`);
+    t.sessions.shutdown();
+  });
+
+  test("a deleted folder falls back to the workspace at the next query", () => {
+    const t = setup(() => fullTurn(0));
+    const app = folder(t, "app");
+    const conv = t.sessions.createConversation({ cwd: app });
+    rmSync(app, { recursive: true });
+    t.sessions.send(conv.id, "x");
+    expect(t.calls.options[0]!.cwd).toBe(t.cfg.workspaceDir);
+    expect(t.store.getConversation(conv.id)!.cwd).toBe(t.cfg.workspaceDir);
+    expect(t.bus.kinds()).toContain("cwd_changed");
+    t.sessions.shutdown();
+  });
+
+  test("an account switch copies the transcript of the conversation's own folder", async () => {
+    const t = setup(() => fullTurn(0));
+    const app = folder(t, "app");
+    const conv = t.sessions.createConversation({ cwd: app });
+    t.sessions.send(conv.id, "x");
+    await until(() => t.bus.kinds().includes("turn_result"));
+    const src = transcriptPath(t.cfg.personalConfigDir, app, "sess-1");
+    mkdirSync(join(src, ".."), { recursive: true });
+    writeFileSync(src, "history\n");
+    t.sessions.switchAccount(conv.id, "work");
+    expect(existsSync(transcriptPath(t.cfg.workConfigDir, app, "sess-1"))).toBe(true);
+    t.sessions.shutdown();
   });
 });

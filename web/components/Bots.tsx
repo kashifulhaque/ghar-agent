@@ -5,11 +5,15 @@ import type {
   BotInput,
   BotSummary,
   Conversation,
+  ConnectorId,
   PermissionMode,
   Routine,
   Schedule,
 } from "../../src/shared/protocol.ts";
 import { describeSchedule } from "../../src/agent/schedule.ts";
+import { CONNECTOR_META } from "../lib/connectors.ts";
+import { randomSeed } from "../lib/avatar.ts";
+import { BotAvatar } from "./BotAvatar.tsx";
 import { relTime } from "../lib/format.ts";
 import {
   activeBotId,
@@ -17,12 +21,14 @@ import {
   addRoutine,
   botRuns,
   bots,
+  connectorsState,
   conversations,
   createBot,
   deleteBot,
   deleteRoutine,
   loadBotMemory,
   loadModels,
+  mcpServers,
   models,
   openBot,
   pending,
@@ -34,6 +40,8 @@ import {
   updateRoutine,
 } from "../lib/store.ts";
 import { acctTone, MODES } from "./Header.tsx";
+import { tildePath } from "../lib/folders.ts";
+import { FolderSheet } from "./FolderSheet.tsx";
 import { Icon } from "./Icon.tsx";
 import { Markdown } from "./Markdown.tsx";
 import { Sheet } from "./Sheet.tsx";
@@ -69,6 +77,19 @@ function botStatus(b: BotSummary, waiting: Set<string>): { cls: string; text: st
     .map((r) => r.nextRunAt!)
     .sort()[0];
   return next ? { cls: "done", text: `Next ${fmtWhen(next)}` } : { cls: "done", text: "Idle" };
+}
+
+/** Small glyphs for the connectors a bot may use. */
+function ConnGlyphs({ ids }: { ids: ConnectorId[] | undefined }) {
+  if (!ids?.length) return null;
+  const names = ids.map((i) => CONNECTOR_META[i]?.name ?? i).join(", ");
+  return (
+    <span class="conn-glyphs" role="img" aria-label={`Connectors: ${names}`} title={names}>
+      {ids.map((i) => (
+        <Icon key={i} name={CONNECTOR_META[i]?.icon ?? "plug"} size={13} />
+      ))}
+    </span>
+  );
 }
 
 // ---------------------------------------------------------------- list
@@ -110,7 +131,7 @@ export function BotList() {
                   <div class="crow-main">
                     <button type="button" class="crow-btn" aria-current={on ? "true" : undefined} onClick={() => openBot(b.id)}>
                       <span class="crow-title">
-                        <Icon name="bot" size={14} />
+                        <BotAvatar seed={b.avatar} size={20} />
                         {b.name}
                       </span>
                       <span class="crow-meta mono">
@@ -122,6 +143,7 @@ export function BotList() {
                           <span class="dot" aria-hidden="true" />
                           {b.account === "personal" ? "Personal" : "Work"}
                         </span>
+                        <ConnGlyphs ids={b.connectors} />
                       </span>
                       {b.reports[0] && <span class="crow-sub">{b.reports[0].title}</span>}
                     </button>
@@ -159,8 +181,12 @@ export function BotPage({ bot }: { bot: BotSummary }) {
               <span>· {mode}</span>
               <span>· {bot.model}</span>
               {bot.shareMemory && <span>· Shared memory</span>}
+              <ConnGlyphs ids={bot.connectors} />
             </p>
-            <h2 class="serif-title">{bot.name}</h2>
+            <div class="bot-id">
+              <BotAvatar seed={bot.avatar} size={56} />
+              <h2 class="serif-title">{bot.name}</h2>
+            </div>
             {bot.instructions && <p class="bot-instr">{bot.instructions.length > 280 ? `${bot.instructions.slice(0, 280)}…` : bot.instructions}</p>}
             <div class="bot-actions">
               <button type="button" class="btn primary" onClick={() => selectConversation(bot.threadId, { keepBot: true })}>
@@ -239,9 +265,14 @@ export function BotPage({ bot }: { bot: BotSummary }) {
 
               <section class="bot-sec" aria-labelledby="where-h">
                 <h3 class="eyebrow" id="where-h">
-                  Folder
+                  Folders
                 </h3>
-                <p class="mono bot-folder">{bot.folder}</p>
+                <p class="mono bot-folder" title="Where the bot runs commands and edits project files">
+                  Works in {tildePath(bot.cwd)}
+                </p>
+                <p class="mono bot-folder" title="Where the bot keeps its memory and its own files">
+                  Memory in {tildePath(bot.folder)}
+                </p>
                 <div class="bot-actions">
                   <button
                     type="button"
@@ -547,6 +578,12 @@ export function BotFormSheet() {
   const [model, setModel] = useState(editing?.model ?? "sonnet");
   const [mode, setMode] = useState<PermissionMode>(editing?.permissionMode ?? "auto");
   const [share, setShare] = useState(editing?.shareMemory ?? false);
+  const [conns, setConns] = useState<ConnectorId[]>(editing?.connectors ?? []);
+  const [mcp, setMcp] = useState<string[]>(editing?.mcpServers ?? []);
+  const [avatar, setAvatar] = useState(() => editing?.avatar ?? randomSeed());
+  // Null keeps the default (the workspace) for a new bot, and the saved folder for an edited one.
+  const [cwd, setCwd] = useState<string | null>(editing?.cwd ?? null);
+  const [picking, setPicking] = useState(false);
   const [busy, setBusy] = useState(false);
   const list = models.value[account];
   useEffect(() => {
@@ -557,96 +594,182 @@ export function BotFormSheet() {
   const submit = async (e: Event) => {
     e.preventDefault();
     setBusy(true);
-    const input: BotInput = { name: name.trim(), instructions: instructions.trim(), account, model, permissionMode: mode, shareMemory: share };
+    const input: BotInput = { name: name.trim(), avatar, instructions: instructions.trim(), account, model, permissionMode: mode, shareMemory: share, connectors: conns, mcpServers: mcp, ...(cwd && cwd !== editing?.cwd && { cwd }) };
     const ok = editing ? await updateBot(editing.id, input) : await createBot(input);
     setBusy(false);
     if (ok) close();
   };
 
   return (
-    <Sheet title={editing ? `Edit ${editing.name}` : "New bot"} onClose={close}>
-      <form class="bot-form" onSubmit={submit}>
-        <section class="set">
-          <label class="eyebrow" for="bf-name">
-            Name
-          </label>
-          <input id="bf-name" class="field" required maxLength={60} value={name} placeholder="Homelab watcher" onInput={(e) => setName((e.target as HTMLInputElement).value)} />
-          <label class="eyebrow" for="bf-instr">
-            Instructions
-          </label>
-          <textarea
-            id="bf-instr"
-            class="field"
-            rows={7}
-            maxLength={20000}
-            value={instructions}
-            placeholder="You look after my home server bazzite. Watch disk space, containers, and failed services. Fix small things yourself; ask before anything risky."
-            onInput={(e) => setInstructions((e.target as HTMLTextAreaElement).value)}
-          />
-          <p class="set-s">The bot’s role, what it’s allowed to decide alone, and when to report. It sees these in every session.</p>
-        </section>
-        <section class="set">
-          <p class="eyebrow">Account</p>
-          <div class="seg" role="radiogroup" aria-label="Account">
-            {(["personal", "work"] as Account[]).map((a) => (
-              <button key={a} type="button" role="radio" aria-checked={account === a} class={account === a ? "on" : ""} onClick={() => setAccount(a)}>
-                {a === "personal" ? "Personal" : "Work"}
+    <>
+      <Sheet title={editing ? `Edit ${editing.name}` : "New bot"} onClose={close}>
+        <form class="bot-form" onSubmit={submit}>
+          <section class="set">
+            <p class="eyebrow">Avatar</p>
+            <div class="avatar-edit">
+              <BotAvatar seed={avatar} size={64} />
+              <button type="button" class="btn small" onClick={() => setAvatar(randomSeed())}>
+                <Icon name="refresh" size={15} /> Shuffle
               </button>
-            ))}
-          </div>
-          <label class="eyebrow" for="bf-model">
-            Model
-          </label>
-          <select id="bf-model" class="field" value={model} onChange={(e) => setModel((e.target as HTMLSelectElement).value)}>
-            {(list ?? [{ value: "sonnet", label: "Sonnet" }, { value: "opus", label: "Opus" }, { value: "haiku", label: "Haiku" }]).map((o) => (
-              <option key={o.value} value={o.value}>
-                {o.label}
-              </option>
-            ))}
-          </select>
-        </section>
-        <section class="set">
-          <label class="eyebrow" for="bf-mode">
-            Permissions
-          </label>
-          <select id="bf-mode" class="field" value={mode} onChange={(e) => setMode((e.target as HTMLSelectElement).value as PermissionMode)}>
-            {MODES.map((m) => (
-              <option key={m.value} value={m.value}>
-                {m.label}
-              </option>
-            ))}
-          </select>
-          <p class="set-s">{MODES.find((m) => m.value === mode)?.hint} Routines stall in Manual mode until you approve.</p>
-        </section>
-        <section class="set">
-          <div class="set-row">
-            <div>
-              <p class="set-t" id="bf-share-l">
-                Share memory with other bots
-              </p>
-              <p class="set-s" id="bf-share-d">
-                Reads and writes a shared MEMORY.md, and sees recent reports from other bots that share.
-              </p>
             </div>
-            <button
-              type="button"
-              class={`switch ${share ? "on" : ""}`}
-              role="switch"
-              aria-checked={share}
-              aria-labelledby="bf-share-l"
-              aria-describedby="bf-share-d"
-              onClick={() => setShare(!share)}
-            >
-              <i />
+            <p class="set-s">A generated face. Shuffle until you like it; it saves with the bot.</p>
+            <label class="eyebrow" for="bf-name">
+              Name
+            </label>
+            <input id="bf-name" class="field" required maxLength={60} value={name} placeholder="Homelab watcher" onInput={(e) => setName((e.target as HTMLInputElement).value)} />
+            <label class="eyebrow" for="bf-instr">
+              Instructions
+            </label>
+            <textarea
+              id="bf-instr"
+              class="field"
+              rows={7}
+              maxLength={20000}
+              value={instructions}
+              placeholder="You look after my home server bazzite. Watch disk space, containers, and failed services. Fix small things yourself; ask before anything risky."
+              onInput={(e) => setInstructions((e.target as HTMLTextAreaElement).value)}
+            />
+            <p class="set-s">The bot’s role, what it’s allowed to decide alone, and when to report. It sees these in every session.</p>
+          </section>
+          <section class="set">
+            <p class="eyebrow">Account</p>
+            <div class="seg" role="radiogroup" aria-label="Account">
+              {(["personal", "work"] as Account[]).map((a) => (
+                <button key={a} type="button" role="radio" aria-checked={account === a} class={account === a ? "on" : ""} onClick={() => setAccount(a)}>
+                  {a === "personal" ? "Personal" : "Work"}
+                </button>
+              ))}
+            </div>
+            <label class="eyebrow" for="bf-model">
+              Model
+            </label>
+            <select id="bf-model" class="field" value={model} onChange={(e) => setModel((e.target as HTMLSelectElement).value)}>
+              {(list ?? [{ value: "sonnet", label: "Sonnet" }, { value: "opus", label: "Opus" }, { value: "haiku", label: "Haiku" }]).map((o) => (
+                <option key={o.value} value={o.value}>
+                  {o.label}
+                </option>
+              ))}
+            </select>
+          </section>
+          <section class="set">
+            <label class="eyebrow" for="bf-mode">
+              Permissions
+            </label>
+            <select id="bf-mode" class="field" value={mode} onChange={(e) => setMode((e.target as HTMLSelectElement).value as PermissionMode)}>
+              {MODES.map((m) => (
+                <option key={m.value} value={m.value}>
+                  {m.label}
+                </option>
+              ))}
+            </select>
+            <p class="set-s">{MODES.find((m) => m.value === mode)?.hint} Routines stall in Manual mode until you approve.</p>
+          </section>
+          <section class="set">
+            <p class="eyebrow" id="bf-cwd-l">
+              Working folder
+            </p>
+            <button type="button" class="btn wide folder-field" aria-labelledby="bf-cwd-l bf-cwd-v" onClick={() => setPicking(true)}>
+              <Icon name="folder" size={18} />
+              <span id="bf-cwd-v">{cwd ? tildePath(cwd) : "Workspace (default)"}</span>
             </button>
-          </div>
-        </section>
-        <section class="set">
-          <button type="submit" class="btn primary wide" disabled={busy || !name.trim()}>
-            {editing ? "Save" : "Create bot"}
-          </button>
-        </section>
-      </form>
-    </Sheet>
+            <p class="set-s">
+              Where the bot runs commands and edits project files. Its memory and notes stay in its own folder. A folder with its own
+              CLAUDE.md adds that project’s instructions. Changing it moves the bot’s thread; routine runs that already started keep their folder.
+            </p>
+          </section>
+          <section class="set">
+            <div class="set-row">
+              <div>
+                <p class="set-t" id="bf-share-l">
+                  Share memory with other bots
+                </p>
+                <p class="set-s" id="bf-share-d">
+                  Reads and writes a shared MEMORY.md, and sees recent reports from other bots that share.
+                </p>
+              </div>
+              <button
+                type="button"
+                class={`switch ${share ? "on" : ""}`}
+                role="switch"
+                aria-checked={share}
+                aria-labelledby="bf-share-l"
+                aria-describedby="bf-share-d"
+                onClick={() => setShare(!share)}
+              >
+                <i />
+              </button>
+            </div>
+          </section>
+          <section class="set">
+            <p class="eyebrow" id="bf-conn-l">
+              Connectors
+            </p>
+            <div class="conn-pick" role="group" aria-labelledby="bf-conn-l">
+              {connectorsState.value.connectors.map((c) => {
+                const on = conns.includes(c.id);
+                return (
+                  <label key={c.id} class={`conn-opt ${on ? "on" : ""}`}>
+                    <input
+                      type="checkbox"
+                      checked={on}
+                      onChange={() => setConns(on ? conns.filter((x) => x !== c.id) : [...conns, c.id])}
+                    />
+                    <Icon name={CONNECTOR_META[c.id].icon} size={16} />
+                    <span class="conn-opt-n">{c.name}</span>
+                    {c.status !== "connected" && <span class="tag">{c.status === "error" ? "Needs reconnecting" : "Not connected"}</span>}
+                  </label>
+                );
+              })}
+            </div>
+            <p class="set-s">
+              The services this bot may use. Only connected ones load; connect the rest in Connectors. Sending, deleting, and sharing ask first
+              unless you turn that off per connector.
+            </p>
+          </section>
+          <section class="set">
+            <p class="eyebrow" id="bf-mcp-l">
+              MCP servers
+            </p>
+            {mcpServers.value.length === 0 ? (
+              <p class="set-s">No MCP servers yet. Add one in MCP servers.</p>
+            ) : (
+              <div class="conn-pick" role="group" aria-labelledby="bf-mcp-l">
+                {mcpServers.value.map((s) => {
+                  const on = mcp.includes(s.id);
+                  const tag = !s.enabled ? "Off" : s.status === "needs_auth" ? "Needs sign in" : s.status === "error" ? "Can't connect" : null;
+                  return (
+                    <label key={s.id} class={`conn-opt ${on ? "on" : ""}`}>
+                      <input type="checkbox" checked={on} onChange={() => setMcp(on ? mcp.filter((x) => x !== s.id) : [...mcp, s.id])} />
+                      <Icon name="plug" size={16} />
+                      <span class="conn-opt-n">{s.label}</span>
+                      {tag && <span class="tag">{tag}</span>}
+                    </label>
+                  );
+                })}
+              </div>
+            )}
+            <p class="set-s">The custom servers this bot may use. Only enabled, working ones load. Their tools follow the bot's permission mode unless you set Run without asking.</p>
+          </section>
+          <section class="set">
+            <button type="submit" class="btn primary wide" disabled={busy || !name.trim()}>
+              {editing ? "Save" : "Create bot"}
+            </button>
+          </section>
+        </form>
+      </Sheet>
+      {/* A sibling of the form's sheet, because a fixed overlay inside an animated sheet would size to it. */}
+      {picking && (
+        <FolderSheet
+          title="Working folder"
+          current={cwd ?? editing?.cwd}
+          start={cwd ?? { workspace: true }}
+          onClose={() => setPicking(false)}
+          onPick={async (path) => {
+            setCwd(path);
+            return null;
+          }}
+        />
+      )}
+    </>
   );
 }

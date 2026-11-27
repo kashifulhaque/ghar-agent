@@ -6,6 +6,11 @@ import type {
   BotInput,
   BotSummary,
   ClientMessage,
+  Connector,
+  ConnectorId,
+  ConnectorsState,
+  McpServer,
+  OAuthProvider,
   Conversation,
   EffortLevel,
   ThinkingDisplay,
@@ -18,6 +23,9 @@ import type {
   StoredEvent,
 } from "../../src/shared/protocol.ts";
 import { api, setUnauthorizedHandler } from "./api.ts";
+import { ApiError } from "./api.ts";
+import type { TerminalSession } from "../../src/shared/protocol.ts";
+import { activeTerminalId, pickTerminal, terminalEnabled, terminalList, terminalView } from "./terminal.ts";
 import { connState, hooks, send, startConnection, stopConnection } from "./ws.ts";
 
 export type View = "loading" | "signin" | "enroll" | "app";
@@ -43,12 +51,43 @@ export const deciding = signal<Record<string, boolean>>({});
 export const toast = signal<{ text: string; kind: "info" | "error"; n: number } | null>(null);
 export const sidebarOpen = signal(false);
 export const settingsOpen = signal(false);
+/** True while the working-folder sheet is open for the open chat, or for the chat the next message starts. */
+export const folderOpen = signal(false);
+/** The folder chosen before a chat exists. The chat that the next message starts gets it. */
+export const pendingCwd = signal<string | null>(null);
 export const drafts = new Map<string, string>();
-export const nav = signal<"chats" | "bots">("chats");
+const NAV_KEY = "cb.nav";
+function lastNav(): "chats" | "bots" {
+  try {
+    return localStorage.getItem(NAV_KEY) === "bots" ? "bots" : "chats";
+  } catch {
+    return "chats";
+  }
+}
+/** The sidebar tab. It survives a reload. */
+export const nav = signal<"chats" | "bots">(lastNav());
+effect(() => {
+  const v = nav.value;
+  try {
+    localStorage.setItem(NAV_KEY, v);
+  } catch {
+    /* private mode */
+  }
+});
 export const bots = signal<BotSummary[]>([]);
 /** The bot whose page is open. A bot's thread or run can be open in activeId at the same time. */
 export const activeBotId = signal<string | null>(null);
 export const contextOpen = signal(false);
+/** The Connectors page is open (and no conversation or bot page is). */
+export const connectorsView = signal(false);
+export const connectorsState = signal<ConnectorsState>({ connectors: [], providers: [] });
+/** Connector IDs with a request in flight, so buttons can wait. */
+export const connectorBusy = signal<Record<string, string>>({});
+/** The MCP servers page is open (and no conversation or bot page is). */
+export const mcpView = signal(false);
+export const mcpServers = signal<McpServer[]>([]);
+/** MCP server IDs with a request in flight, so buttons can wait. */
+export const mcpBusy = signal<Record<string, string>>({});
 /** Run conversation IDs per bot, newest first. The conversations themselves live in `conversations`. */
 export const botRuns = signal<Record<string, string[]>>({});
 
@@ -244,6 +283,15 @@ function handleMessage(m: ServerMessage) {
     case "bots":
       bots.value = m.bots;
       break;
+    case "connectors":
+      connectorsState.value = m.state;
+      break;
+    case "mcp_servers":
+      mcpServers.value = m.servers;
+      break;
+    case "terminals":
+      setTerminals(m.terminals);
+      break;
     case "error":
       showToast(m.message, "error");
       break;
@@ -272,16 +320,22 @@ function subscribe(id: string) {
 
 export async function refreshAll() {
   try {
-    const [convs, apprs, accts, botList] = await Promise.all([
+    const [convs, apprs, accts, botList, conns] = await Promise.all([
       api<Conversation[]>("GET", `/api/conversations${showArchived.value ? "?archived=1" : ""}`),
       api<Approval[]>("GET", "/api/approvals"),
       api<AccountState[]>("GET", "/api/accounts"),
       api<BotSummary[]>("GET", "/api/bots"),
+      api<ConnectorsState>("GET", "/api/connectors").catch(() => null),
     ]);
     // Keep bot threads and runs that came over the socket; the list endpoint returns chats only.
     const keep = conversations.value.filter((c) => c.kind !== "chat" && !convs.some((x) => x.id === c.id));
     conversations.value = [...convs, ...keep];
     bots.value = botList;
+    if (conns) connectorsState.value = conns;
+    await refreshTerminals();
+    await api<McpServer[]>("GET", "/api/mcp-servers")
+      .then((list) => (mcpServers.value = list))
+      .catch(() => null);
     pending.value = Object.fromEntries(apprs.filter((a) => a.status === "pending").map((a) => [a.id, a]));
     accounts.value = accts;
   } catch {
@@ -302,6 +356,8 @@ export async function loadModels(account: Account, force = false) {
 export function selectConversation(id: string | null, opts?: { replace?: boolean; keepBot?: boolean }) {
   const prev = activeId.value;
   if (!opts?.keepBot) activeBotId.value = null;
+  connectorsView.value = false;
+  mcpView.value = false;
   if (prev === id) {
     sidebarOpen.value = false;
     return;
@@ -311,6 +367,7 @@ export function selectConversation(id: string | null, opts?: { replace?: boolean
   sidebarOpen.value = false;
   const url = new URL(location.href);
   url.searchParams.delete("b");
+  url.searchParams.delete("view");
   if (id) url.searchParams.set("c", id);
   else url.searchParams.delete("c");
   if (opts?.replace || !id) history.replaceState(null, "", url);
@@ -320,6 +377,23 @@ export function selectConversation(id: string | null, opts?: { replace?: boolean
     const c = conversations.value.find((x) => x.id === id);
     if (c) void loadModels(c.account);
   }
+}
+
+/** Leaves Connectors, MCP servers, or Terminal and goes back to the chats. */
+export function closeView() {
+  connectorsView.value = false;
+  mcpView.value = false;
+  terminalView.value = false;
+  nav.value = "chats";
+  const wide = matchMedia("(min-width: 900px)").matches;
+  const first = wide ? conversations.value.filter((c) => c.kind === "chat" && !c.archived).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0] : null;
+  const url = new URL(location.href);
+  url.searchParams.delete("view");
+  url.searchParams.delete("t");
+  url.searchParams.delete("connected");
+  url.searchParams.delete("error");
+  history.pushState(null, "", url);
+  if (first) selectConversation(first.id);
 }
 
 export async function newConversation(opts?: { quiet?: boolean }): Promise<Conversation | null> {
@@ -336,10 +410,12 @@ export async function newConversation(opts?: { quiet?: boolean }): Promise<Conve
             effort: cur.effort ?? undefined,
             thinkingDisplay: cur.thinkingDisplay,
             permissionMode: cur.permissionMode,
+            cwd: cur.cwd,
           }
-        : { permissionMode: lastChatMode() },
+        : { permissionMode: lastChatMode(), ...(pendingCwd.value && { cwd: pendingCwd.value }) },
     );
     upsertConversation(c);
+    pendingCwd.value = null;
     // A draft typed before the conversation existed moves with it.
     const d = drafts.get("new");
     if (d !== undefined) {
@@ -361,6 +437,16 @@ export async function patchConversation(id: string, patch: { title?: string; pin
     if (patch.archived && activeId.value === id && !showArchived.value) selectConversation(null);
   } catch (e) {
     showToast(`Couldn't update the conversation. ${(e as Error).message}`, "error");
+  }
+}
+
+/** Moves a chat to another working folder. Returns an error message, or null when the change applied. */
+export async function setConversationCwd(id: string, cwd: string): Promise<string | null> {
+  try {
+    upsertConversation(await api<Conversation>("PATCH", `/api/conversations/${id}`, { cwd }));
+    return null;
+  } catch (e) {
+    return (e as Error).message;
   }
 }
 
@@ -430,10 +516,13 @@ export function openBot(id: string | null, opts?: { replace?: boolean }) {
   if (prev) send({ type: "unsubscribe", conversationId: prev });
   activeId.value = null;
   activeBotId.value = id;
+  connectorsView.value = false;
+  mcpView.value = false;
   sidebarOpen.value = false;
   if (id) nav.value = "bots";
   const url = new URL(location.href);
   url.searchParams.delete("c");
+  url.searchParams.delete("view");
   if (id) url.searchParams.set("b", id);
   else url.searchParams.delete("b");
   if (opts?.replace) history.replaceState(null, "", url);
@@ -513,6 +602,141 @@ export async function loadBotMemory(id: string) {
   return botCall("read the memory", () => api<{ bot: string; shared: string | null }>("GET", `/api/bots/${id}/memory`));
 }
 
+// ---- Connectors
+
+/** Opens the Connectors page. */
+export function openConnectors(opts?: { replace?: boolean }) {
+  const prev = activeId.value;
+  if (prev) send({ type: "unsubscribe", conversationId: prev });
+  activeId.value = null;
+  activeBotId.value = null;
+  connectorsView.value = true;
+  mcpView.value = false;
+  sidebarOpen.value = false;
+  const url = new URL(location.href);
+  url.searchParams.delete("c");
+  url.searchParams.delete("b");
+  url.searchParams.set("view", "connectors");
+  if (opts?.replace) history.replaceState(null, "", url);
+  else history.pushState(null, "", url);
+}
+
+function upsertConnector(c: Connector) {
+  const st = connectorsState.value;
+  connectorsState.value = { ...st, connectors: st.connectors.map((x) => (x.id === c.id ? c : x)) };
+}
+
+/** Runs a connector request and tracks which connector is busy. */
+async function connectorCall<T>(id: string, doing: string, what: string, fn: () => Promise<T>): Promise<T | null> {
+  connectorBusy.value = { ...connectorBusy.value, [id]: doing };
+  try {
+    return await fn();
+  } catch (e) {
+    showToast(`Couldn't ${what}. ${(e as Error).message}`, "error");
+    return null;
+  } finally {
+    const next = { ...connectorBusy.value };
+    delete next[id];
+    connectorBusy.value = next;
+  }
+}
+
+export async function saveProvider(provider: OAuthProvider, clientId: string, clientSecret: string): Promise<boolean> {
+  const st = await connectorCall(provider, "save", "save the client", () =>
+    api<ConnectorsState>("PUT", `/api/connectors/providers/${provider}`, { clientId, clientSecret }),
+  );
+  if (st) connectorsState.value = st;
+  return !!st;
+}
+
+export async function removeProvider(provider: OAuthProvider): Promise<boolean> {
+  const st = await connectorCall(provider, "remove", "remove the client", () =>
+    api<ConnectorsState>("DELETE", `/api/connectors/providers/${provider}`),
+  );
+  if (st) connectorsState.value = st;
+  return !!st;
+}
+
+/** Asks the server for the provider's consent page, then goes there. */
+export async function connectConnector(id: ConnectorId) {
+  const r = await connectorCall(id, "connect", "start the connection", () => api<{ url: string }>("POST", `/api/connectors/${id}/connect`));
+  if (r) location.href = r.url;
+}
+
+export async function patchConnector(id: ConnectorId, patch: { enabledInChats?: boolean; confirmSensitive?: boolean }) {
+  const c = await connectorCall(id, "update", "update the connector", () => api<Connector>("PATCH", `/api/connectors/${id}`, patch));
+  if (c) upsertConnector(c);
+  return c;
+}
+
+export async function disconnectConnector(id: ConnectorId) {
+  const c = await connectorCall(id, "disconnect", "disconnect", () => api<Connector>("DELETE", `/api/connectors/${id}`));
+  if (c) {
+    upsertConnector(c);
+    showToast(`${c.name} is disconnected.`);
+  }
+  return c;
+}
+
+export async function testConnector(id: ConnectorId) {
+  const r = await connectorCall(id, "test", "run the test", () =>
+    api<{ ok: boolean; accountLabel?: string; error?: string }>("POST", `/api/connectors/${id}/test`),
+  );
+  if (!r) return null;
+  if (r.ok) showToast(`Connection works${r.accountLabel ? ` as ${r.accountLabel}` : ""}.`);
+  else showToast(`The test failed. ${r.error ?? "Try reconnecting."}`, "error");
+  return r;
+}
+
+/** Shows the result of an OAuth round trip from the query string, then removes it from the URL. */
+function handleOAuthReturn(params: URLSearchParams) {
+  const ok = params.get("connected");
+  const err = params.get("connectError");
+  openConnectors({ replace: true });
+  const url = new URL(location.href);
+  url.searchParams.delete("connected");
+  url.searchParams.delete("connectError");
+  history.replaceState(null, "", url);
+  if (err) showToast(`Couldn't connect. ${err}`, "error");
+  else if (ok) {
+    const name = connectorsState.value.connectors.find((c) => c.id === ok)?.name ?? ok;
+    showToast(`${name} is connected.`);
+  }
+}
+
+/** Opens the MCP servers page. */
+export function openMcp(opts?: { replace?: boolean }) {
+  const prev = activeId.value;
+  if (prev) send({ type: "unsubscribe", conversationId: prev });
+  activeId.value = null;
+  activeBotId.value = null;
+  connectorsView.value = false;
+  mcpView.value = true;
+  sidebarOpen.value = false;
+  const url = new URL(location.href);
+  url.searchParams.delete("c");
+  url.searchParams.delete("b");
+  url.searchParams.set("view", "mcp");
+  if (opts?.replace) history.replaceState(null, "", url);
+  else history.pushState(null, "", url);
+}
+
+/** Shows the result of an MCP server's OAuth round trip, then removes it from the URL. */
+function handleMcpReturn(params: URLSearchParams) {
+  const ok = params.get("connected");
+  const err = params.get("connectError");
+  openMcp({ replace: true });
+  const url = new URL(location.href);
+  url.searchParams.delete("connected");
+  url.searchParams.delete("connectError");
+  history.replaceState(null, "", url);
+  if (err) showToast(`Couldn't sign in. ${err}`, "error");
+  else if (ok) {
+    const server = mcpServers.value.find((x) => x.id === ok);
+    showToast(server?.status === "ok" ? `${server.label} is connected.` : `Signed in to ${server?.label ?? "the server"}, but the check failed. ${server?.error ?? ""}`.trim(), server?.status === "ok" ? "info" : "error");
+  }
+}
+
 export function switchAccount(account: Account) {
   const id = activeId.value;
   if (id) sendClient({ type: "switch_account", conversationId: id, account });
@@ -537,6 +761,19 @@ export async function enterApp() {
   view.value = "app";
   startConnection();
   await refreshAll();
+  const params = new URL(location.href).searchParams;
+  if (params.get("view") === "terminal" && terminalEnabled.value) {
+    openTerminal(params.get("t"), { replace: true });
+    return;
+  }
+  if (params.get("view") === "mcp") {
+    handleMcpReturn(params);
+    return;
+  }
+  if (params.get("view") === "connectors") {
+    handleOAuthReturn(params);
+    return;
+  }
   const wantedBot = new URL(location.href).searchParams.get("b");
   if (wantedBot && bots.value.some((b) => b.id === wantedBot)) {
     openBot(wantedBot, { replace: true });
@@ -572,6 +809,8 @@ window.addEventListener("popstate", () => {
   const params = new URL(location.href).searchParams;
   const id = params.get("c");
   activeBotId.value = id ? null : params.get("b");
+  connectorsView.value = !id && !activeBotId.value && params.get("view") === "connectors";
+  mcpView.value = !id && !activeBotId.value && params.get("view") === "mcp";
   const prev = activeId.value;
   if (prev === id) return;
   if (prev) send({ type: "unsubscribe", conversationId: prev });
@@ -590,4 +829,59 @@ effect(() => {
   const n = Object.keys(pending.value).length;
   const t = activeConv.value?.title;
   document.title = `${n ? `(${n}) ` : ""}${t ? `${t} · ` : ""}Claude bot`;
+});
+
+// ---------------------------------------------------------------------------
+// Terminal
+
+function setTerminals(list: TerminalSession[]) {
+  terminalEnabled.value = true;
+  terminalList.value = list;
+  if (terminalView.value) activeTerminalId.value = pickTerminal(list, activeTerminalId.value);
+}
+
+/** Loads the sessions. A 404 means the server turned the terminal off. */
+export async function refreshTerminals() {
+  try {
+    setTerminals(await api<TerminalSession[]>("GET", "/api/terminals"));
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 404) {
+      terminalEnabled.value = false;
+      terminalList.value = [];
+    }
+  }
+}
+
+/** Opens the Terminal page on a session, or the one that runs, or the first. */
+export function openTerminal(id?: string | null, opts?: { replace?: boolean }) {
+  const prev = activeId.value;
+  if (prev) send({ type: "unsubscribe", conversationId: prev });
+  activeId.value = null;
+  activeBotId.value = null;
+  connectorsView.value = false;
+  mcpView.value = false;
+  terminalView.value = true;
+  activeTerminalId.value = pickTerminal(terminalList.value, id ?? activeTerminalId.value);
+  sidebarOpen.value = false;
+  const url = new URL(location.href);
+  url.searchParams.delete("c");
+  url.searchParams.delete("b");
+  url.searchParams.set("view", "terminal");
+  if (activeTerminalId.value) url.searchParams.set("t", activeTerminalId.value);
+  else url.searchParams.delete("t");
+  if (opts?.replace) history.replaceState(null, "", url);
+  else history.pushState(null, "", url);
+}
+
+// Any other page closes the Terminal page.
+effect(() => {
+  if (activeId.value || activeBotId.value || connectorsView.value || mcpView.value) terminalView.value = false;
+});
+
+window.addEventListener("popstate", () => {
+  if (view.value !== "app") return;
+  const params = new URL(location.href).searchParams;
+  const on = params.get("view") === "terminal" && !params.get("c") && !params.get("b") && terminalEnabled.value;
+  terminalView.value = on;
+  if (on) activeTerminalId.value = pickTerminal(terminalList.value, params.get("t"));
 });

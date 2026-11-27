@@ -21,6 +21,21 @@ interface Pending {
 export type Decision = "allow" | "deny";
 export type Scope = "once" | "conversation";
 
+type ToolTitleResolver = (tool: string, input: Record<string, unknown>) => string | null;
+let toolTitleResolver: ToolTitleResolver | null = null;
+
+/** Lets the connector manager title its tools, for example "Gmail: Send email to a@b.com". */
+export function setToolTitleResolver(fn: ToolTitleResolver | null): void {
+  toolTitleResolver = fn;
+}
+
+let mcpTitleResolver: ToolTitleResolver | null = null;
+
+/** Lets the custom MCP server manager title its tools, for example "Notes: search". Connectors get the first try. */
+export function setMcpTitleResolver(fn: ToolTitleResolver | null): void {
+  mcpTitleResolver = fn;
+}
+
 export function approvalTitle(tool: string, input: Record<string, unknown>): string {
   if (tool === "Bash" && typeof input.command === "string") return input.command;
   if ((tool === "Edit" || tool === "Write" || tool === "MultiEdit" || tool === "NotebookEdit") && typeof input.file_path === "string") {
@@ -29,7 +44,11 @@ export function approvalTitle(tool: string, input: Record<string, unknown>): str
   if (tool === "WebFetch" && typeof input.url === "string") return input.url;
   if (tool === "mcp__bot__schedule_routine" && typeof input.name === "string") return `New routine: ${input.name} (${String(input.when ?? "")})`;
   if (tool === "ExitPlanMode") return "Approve the plan and start working";
-  if (tool.startsWith("mcp__")) return tool.split("__").slice(1).join(": ");
+  if (tool.startsWith("mcp__")) {
+    const custom = toolTitleResolver?.(tool, input) ?? mcpTitleResolver?.(tool, input);
+    if (custom) return custom;
+    return tool.split("__").slice(1).join(": ");
+  }
   return tool;
 }
 
@@ -52,6 +71,24 @@ export function rememberKey(tool: string, input: Record<string, unknown>): strin
   if (tool === "Bash") return `Bash\u0000${String(input.command ?? "")}`;
   if (FILE_TOOLS.has(tool)) return `${tool}\u0000${String(input.file_path ?? input.notebook_path ?? "")}`;
   return `${tool}\u0000${stableJson(input)}`;
+}
+
+/**
+ * Reads the abort signal and, when present, the tool use ID from the second argument of an SDK MCP
+ * tool handler. The SDK types that argument as `unknown`. It carries the MCP request's `signal`; no
+ * documented field carries the tool use ID, so this reads `_meta["claudecode/toolUseId"]` if Claude
+ * Code sends one and otherwise leaves it unset.
+ */
+export function handlerRequestInfo(extra: unknown): { signal?: AbortSignal; toolUseId?: string } {
+  if (typeof extra !== "object" || extra === null) return {};
+  const e = extra as { signal?: unknown; _meta?: unknown };
+  const out: { signal?: AbortSignal; toolUseId?: string } = {};
+  if (e.signal instanceof AbortSignal) out.signal = e.signal;
+  if (typeof e._meta === "object" && e._meta !== null) {
+    const id = (e._meta as Record<string, unknown>)["claudecode/toolUseId"];
+    if (typeof id === "string" && id) out.toolUseId = id;
+  }
+  return out;
 }
 
 export class PermissionBroker {

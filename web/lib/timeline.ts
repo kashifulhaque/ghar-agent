@@ -1,4 +1,5 @@
 import type { Approval, StoredEvent, UiEvent } from "../../src/shared/protocol.ts";
+import { tildePath } from "./folders.ts";
 
 type Of<K extends UiEvent["kind"]> = Extract<UiEvent, { kind: K }>;
 
@@ -29,7 +30,7 @@ export type Block =
   | { kind: "result"; seq: number; at: string; ev: Of<"turn_result">; model: string; effort: string | null }
   | { kind: "notice"; seq: number; ev: Of<"notice"> }
   | { kind: "report"; seq: number; at: string; ev: Of<"bot_report"> }
-  | { kind: "divider"; seq: number; text: string; link?: { label: string; conversationId: string } };
+  | { kind: "divider"; seq: number; text: string; keepCase?: boolean; link?: { label: string; conversationId: string } };
 
 const MODE_LABEL: Record<string, string> = {
   default: "Manual",
@@ -137,6 +138,10 @@ export function buildBlocks(events: StoredEvent[], labels: Record<string, string
         break;
       case "bot_report":
         out.push({ kind: "report", seq, at, ev });
+        break;
+      case "cwd_changed":
+        // Paths are case-sensitive, so this divider keeps its case.
+        out.push({ kind: "divider", seq, text: `Working folder: ${tildePath(ev.to)}`, keepCase: true });
         break;
       case "account_switched":
         out.push({

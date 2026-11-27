@@ -11,6 +11,7 @@ import type {
   ContextUsage,
   Conversation,
   CommandOption,
+  ConnectorId,
   ConversationKind,
   ConversationState,
   EffortLevel,
@@ -23,9 +24,12 @@ import { type AccountManager, buildEnv, copyTranscript, turnCost } from "./accou
 import { APP_COMMANDS, toClaudeCommands } from "./commands.ts";
 import { truncateInput } from "./limits.ts";
 import { EFFORT_ORDER, FALLBACK_MODELS, buildModelOptions, clampEffort, findModel } from "./models.ts";
+import { type FetchFn, exaOptions } from "../tools/exa.ts";
 import { PermissionBroker } from "./permissions.ts";
 import { AGENTS, ALLOWED_TOOLS, SYSTEM_PROMPT_APPEND, buildDisallowedTools } from "./prompts.ts";
-import { realpathSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
+import { join } from "node:path";
+import { type FolderPolicy, resolveFolder, tryResolveFolder } from "../folders.ts";
 import { homedir } from "node:os";
 
 /** Every spelling of the home folder; on Bazzite /home links to /var/home. */
@@ -46,6 +50,24 @@ export interface BotRuntime {
   onTurnEnd(conv: ConversationInternals, ok: boolean): void;
   /** Called when a bot or run conversation changes, for example its state. */
   onConversationChanged(conv: Conversation): void;
+}
+
+/** What connectors add to a conversation's query. The connector manager implements it. */
+export interface ConnectorRuntime {
+  /** Tools, allow rules, and prompt text for the connectors a conversation gets, or null when none load. */
+  optionsFor(
+    conv: ConversationInternals,
+    botConnectors: ConnectorId[] | null,
+  ): { append: string; mcpServers: Record<string, McpServerConfig>; allowedTools: string[] } | null;
+}
+
+/** What custom MCP servers add to a conversation's query. The MCP manager implements it. */
+export interface McpRuntime {
+  /** Servers, allow rules, and prompt text for the servers a conversation gets, or null when none load. */
+  optionsFor(
+    conv: ConversationInternals,
+    botServers: string[] | null,
+  ): { append: string; mcpServers: Record<string, McpServerConfig>; allowedTools: string[] } | null;
 }
 
 export const PERMISSION_MODE_LABEL: Record<PermissionMode, string> = {
@@ -166,6 +188,12 @@ export class SessionManager {
   private queryFn: QueryFn;
   /** Set by the bot manager. */
   botRuntime: BotRuntime | null = null;
+  /** Set at startup by the connector manager. */
+  connectorRuntime: ConnectorRuntime | null = null;
+  /** Set at startup by the MCP manager. */
+  mcpRuntime: McpRuntime | null = null;
+  /** Replaces fetch for the Exa tools in tests. */
+  exaFetch: FetchFn | undefined;
 
   constructor(deps: SessionManagerDeps) {
     this.cfg = deps.cfg;
@@ -188,6 +216,11 @@ export class SessionManager {
         deps.cfg.approvalTimeoutMs,
       );
     this.store.isLive = (id) => this.live.has(id);
+    this.store.defaultCwd = deps.cfg.workspaceDir;
+  }
+
+  private get folderPolicy(): FolderPolicy {
+    return this.cfg;
   }
 
   // ---- Lifecycle ----
@@ -201,6 +234,11 @@ export class SessionManager {
 
   liveCount(): number {
     return this.live.size;
+  }
+
+  /** The conversations that have an attached query. */
+  liveIds(): string[] {
+    return [...this.live.keys()];
   }
 
   shutdown(): void {
@@ -218,7 +256,15 @@ export class SessionManager {
     kind?: ConversationKind;
     botId?: string;
     title?: string;
+    cwd?: string;
   }): Conversation {
+    // A chosen folder must be valid. Without one, a chat continues in the folder the last chat used.
+    const cwd =
+      input.cwd !== undefined
+        ? resolveFolder(this.folderPolicy, input.cwd)
+        : input.kind && input.kind !== "chat"
+          ? this.cfg.workspaceDir
+          : this.defaultChatCwd();
     const conv = this.store.createConversation({
       id: crypto.randomUUID(),
       title: input.title ?? DEFAULT_TITLE,
@@ -229,6 +275,7 @@ export class SessionManager {
       permissionMode: input.permissionMode,
       kind: input.kind,
       botId: input.botId,
+      cwd,
     });
     const snapshot = toProtocolConversation(conv);
     this.bus.conversation(snapshot);
@@ -244,8 +291,26 @@ export class SessionManager {
     return this.store.listConversations(includeArchived).map(toProtocolConversation);
   }
 
-  patchConversation(id: string, patch: { title?: string; pinned?: boolean; archived?: boolean }): Conversation {
+  /** The folder a new chat starts in: the one the last chat used, if it is still allowed, or the workspace. */
+  defaultChatCwd(): string {
+    const last = this.store.lastChatCwd();
+    return (last && tryResolveFolder(this.folderPolicy, last)) || this.cfg.workspaceDir;
+  }
+
+  /** Folders that chats and bots used lately and that are still allowed, newest first. */
+  recentFolders(limit = 8): string[] {
+    return this.store.recentCwds(limit * 2).filter((p) => tryResolveFolder(this.folderPolicy, p) !== null).slice(0, limit);
+  }
+
+  patchConversation(
+    id: string,
+    patch: { title?: string; pinned?: boolean; archived?: boolean; cwd?: string },
+  ): Conversation {
     if (!this.store.getConversation(id)) throw new UserError("That conversation doesn't exist.");
+    const { cwd, ...rest } = patch;
+    // Validate the folder first, so a refused change leaves the other fields alone.
+    if (cwd !== undefined) this.setCwd(id, cwd);
+    patch = rest;
     this.store.updateConversation(id, patch, false);
     if (patch.archived) {
       const live = this.live.get(id);
@@ -301,6 +366,8 @@ export class SessionManager {
   interrupt(conversationId: string): void {
     const live = this.live.get(conversationId);
     if (!live) return;
+    // An approval can't be answered once the turn stops, so expire it instead of leaving the card stuck.
+    this.broker.cancelConversation(conversationId, "The turn was interrupted.");
     live.q.interrupt().catch((err) => logError("Interrupt failed", err));
   }
 
@@ -530,7 +597,7 @@ export class SessionManager {
     this.closeLive(conversationId);
 
     if (conv.sessionId) {
-      const copied = copyTranscript(this.cfg, conv.account, to, conv.sessionId);
+      const copied = copyTranscript(this.cfg, conv.account, to, conv.sessionId, conv.cwd);
       if (!copied) {
         // Without a transcript the target account can't resume, so start a fresh session.
         this.store.updateConversation(conversationId, { sessionId: null, lastTotalCost: 0 }, false);
@@ -546,16 +613,103 @@ export class SessionManager {
     this.publishConversation(conversationId);
   }
 
+  /**
+   * Changes the folder a conversation works in. The session resumes in the new folder because its
+   * transcript is copied there. Refused while a turn runs, because the running query keeps its folder.
+   */
+  setCwd(conversationId: string, requested: string): void {
+    const conv = this.store.getConversation(conversationId);
+    if (!conv) throw new UserError("That conversation doesn't exist.");
+    const to = resolveFolder(this.folderPolicy, requested);
+    if (conv.cwd === to) return;
+    if (this.isBusy(conversationId)) throw new UserError("Stop the running turn before you change the folder.");
+    this.moveToCwd(conv, to);
+  }
+
+  private moveToCwd(conv: ConversationInternals, to: string): void {
+    this.closeLive(conv.id);
+    if (conv.sessionId) {
+      const copied = copyTranscript(this.cfg, conv.account, conv.account, conv.sessionId, conv.cwd, to);
+      if (!copied) {
+        // Without the transcript in the new folder the session can't resume, so start a fresh one.
+        this.store.updateConversation(conv.id, { sessionId: null, lastTotalCost: 0, context: null }, false);
+        this.emit(conv.id, {
+          kind: "notice",
+          level: "warning",
+          text: "The session transcript wasn't found, so the next message starts a new session without earlier context.",
+        });
+      }
+    }
+    // Touch the conversation, so a new chat starts in the folder chosen last.
+    this.store.updateConversation(conv.id, { cwd: to });
+    this.emit(conv.id, { kind: "cwd_changed", from: conv.cwd, to });
+    this.publishConversation(conv.id);
+  }
+
+  /** Falls back to the workspace when a saved folder was deleted or is no longer allowed. */
+  private checkCwd(conv: ConversationInternals): ConversationInternals {
+    if (tryResolveFolder(this.folderPolicy, conv.cwd) === conv.cwd) return conv;
+    this.emit(conv.id, {
+      kind: "notice",
+      level: "warning",
+      text: `The folder ${conv.cwd} isn't available, so Claude works in the workspace.`,
+    });
+    this.moveToCwd(conv, this.cfg.workspaceDir);
+    return this.store.requireConversation(conv.id);
+  }
+
+  /**
+   * The standing instructions in the workspace's CLAUDE.md files. Claude Code loads them only
+   * when the workspace is the working folder, so the prompt carries them in every other folder.
+   */
+  private workspaceInstructions(cwd: string): string | null {
+    if (cwd === this.cfg.workspaceDir) return null;
+    const parts: string[] = [];
+    for (const rel of [join(".claude", "CLAUDE.md"), "CLAUDE.md"]) {
+      const path = join(this.cfg.workspaceDir, rel);
+      try {
+        const text = readFileSync(path, "utf8").trim();
+        if (text) parts.push(text.length > 16_000 ? `${text.slice(0, 16_000)}\n\n[Cut at 16,000 characters.]` : text);
+      } catch {
+        // The file doesn't exist.
+      }
+    }
+    if (parts.length === 0) return null;
+    return [
+      "# Standing instructions",
+      `These are your standing instructions from the workspace (${this.cfg.workspaceDir}). They apply in every folder you work in. Instructions in the working folder's own CLAUDE.md add to them.`,
+      parts.join("\n\n"),
+    ].join("\n\n");
+  }
+
   // ---- Query management ----
 
   buildOptions(conv: ConversationInternals): Options {
-    const bot = conv.botId ? (this.botRuntime?.optionsFor(conv) ?? null) : null;
+    const botOptions = conv.botId ? (this.botRuntime?.optionsFor(conv) ?? null) : null;
+    const botConnectors = conv.kind === "chat" ? null : (this.store.getBot(conv.botId ?? "")?.connectors ?? []);
+    const conn = this.connectorRuntime?.optionsFor(conv, botConnectors) ?? null;
+    const botMcp = conv.kind === "chat" ? null : (this.store.getBot(conv.botId ?? "")?.mcpServers ?? []);
+    const mcp = this.mcpRuntime?.optionsFor(conv, botMcp) ?? null;
+    const exa = exaOptions(this.cfg.exa, this.exaFetch);
+    const bot =
+      botOptions || conn || mcp || exa
+        ? {
+            append: [botOptions?.append, conn?.append, mcp?.append, exa?.append].filter(Boolean).join("\n\n"),
+            mcpServers: { ...botOptions?.mcpServers, ...conn?.mcpServers, ...mcp?.mcpServers, ...exa?.mcpServers },
+            allowedTools: [...(botOptions?.allowedTools ?? []), ...(conn?.allowedTools ?? []), ...(mcp?.allowedTools ?? []), ...(exa?.allowedTools ?? [])],
+          }
+        : null;
+    const standing = this.workspaceInstructions(conv.cwd);
+    const append = [SYSTEM_PROMPT_APPEND, standing, bot?.append].filter(Boolean).join("\n\n");
     return {
       env: buildEnv(conv.account, this.cfg),
       model: conv.model,
-      cwd: this.cfg.workspaceDir,
+      cwd: conv.cwd,
       resume: conv.sessionId ?? undefined,
       settingSources: ["project"],
+      // The subscription's claude.ai connectors would load too and compete with this app's own
+      // connectors, so the agent might suggest connecting Gmail in claude.ai instead of here.
+      settings: { disableClaudeAiConnectors: true },
       includePartialMessages: true,
       effort: conv.effort ?? undefined,
       thinking: { type: "adaptive", display: conv.thinkingDisplay },
@@ -574,7 +728,7 @@ export class SessionManager {
       systemPrompt: {
         type: "preset",
         preset: "claude_code",
-        append: bot ? `${SYSTEM_PROMPT_APPEND}\n\n${bot.append}` : SYSTEM_PROMPT_APPEND,
+        append,
       },
     };
   }
@@ -583,6 +737,7 @@ export class SessionManager {
     const existing = this.live.get(conv.id);
     if (existing) return existing;
     this.makeRoom();
+    conv = this.checkCwd(conv);
 
     const input = new InputQueue();
     const q = this.queryFn({ prompt: input, options: this.buildOptions(conv) });

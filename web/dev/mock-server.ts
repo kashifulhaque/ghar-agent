@@ -18,11 +18,20 @@ import type {
   AccountState,
   Approval,
   Attachment,
+  BotInput,
   BotSummary,
+  Connector,
+  ConnectorId,
+  ConnectorsState,
+  McpServer,
+  McpServerInput,
+  OAuthProvider,
+  OAuthProviderInfo,
   ContextUsage,
   ClientMessage,
   CommandOption,
   Conversation,
+  FolderListing,
   EffortLevel,
   FileSuggestion,
   ModelOption,
@@ -30,6 +39,8 @@ import type {
   StoredEvent,
   UiEvent,
 } from "../../src/shared/protocol.ts";
+import { TerminalManager } from "../../src/terminal/manager.ts";
+import { terminalHandlers, terminalSocketId } from "../../src/terminal/socket.ts";
 import index from "../index.html";
 
 const PORT = Number(process.env.PORT ?? 8788);
@@ -140,6 +151,56 @@ function toSubs(id: string, m: ServerMessage) {
   for (const ws of subs.get(id) ?? []) sendTo(ws, m);
 }
 
+// A fake folder tree for the working-folder picker. Keys are folders; values are their subfolders.
+const HOME = "/var/home/ifkash";
+const WORKSPACE = `${HOME}/claude-bot/workspace`;
+const TREE: Record<string, string[]> = {
+  [HOME]: ["Documents", "Downloads", "projects", ".cache", ".config", ".local"],
+  [`${HOME}/Documents`]: ["manuals", "taxes"],
+  [`${HOME}/Downloads`]: [],
+  [`${HOME}/projects`]: ["app", "blog", "homelab", "notes", "scratch", "a-folder-with-a-rather-long-name-for-wrapping"],
+  [`${HOME}/projects/app`]: ["public", "src", "tests"],
+  [`${HOME}/projects/app/src`]: ["components", "lib"],
+  [`${HOME}/projects/homelab`]: ["compose", "scripts"],
+  [`${HOME}/.config`]: ["fish", "git"],
+  [WORKSPACE]: ["bots", "notes", "uploads"],
+};
+const recentFolders: string[] = [`${HOME}/projects/app`, `${HOME}/projects/homelab`];
+
+function folderError(path: string): string | null {
+  if (!path.startsWith("/")) return "Choose an absolute folder path.";
+  if (path.startsWith(`${HOME}/claude-bot/data`)) return "That folder holds the server's data. Choose another folder.";
+  if (path.startsWith(`${HOME}/claude-bot`) && !path.startsWith(WORKSPACE)) return "That folder holds the server's code. Choose another folder.";
+  if (!path.startsWith(`${HOME}/`) && path !== HOME) return "Choose a folder in your home folder or the workspace.";
+  const parentPath = path.slice(0, path.lastIndexOf("/"));
+  if (!(path in TREE) && !TREE[parentPath]?.includes(path.slice(path.lastIndexOf("/") + 1))) return `The folder ${path} doesn't exist.`;
+  return null;
+}
+
+function listFolders(path: string): FolderListing {
+  const kids = (TREE[path] ?? []).map((name) => ({ name, path: `${path}/${name}`, hidden: name.startsWith(".") }));
+  const parent = path.slice(0, path.lastIndexOf("/")) || "/";
+  return {
+    path,
+    name: path.slice(path.lastIndexOf("/") + 1),
+    parent: parent === HOME || parent.startsWith(`${HOME}/`) ? (parent === `${HOME}/claude-bot` ? null : parent) : null,
+    entries: [...kids.filter((k) => !k.hidden), ...kids.filter((k) => k.hidden)],
+    truncated: false,
+    shortcuts: [
+      { label: "Home", path: HOME },
+      { label: "Workspace", path: WORKSPACE },
+    ],
+    recents: recentFolders.filter((r) => !folderError(r)),
+  };
+}
+
+function rememberFolder(path: string) {
+  const i = recentFolders.indexOf(path);
+  if (i >= 0) recentFolders.splice(i, 1);
+  recentFolders.unshift(path);
+  recentFolders.splice(8);
+}
+
 function newConv(opts: Partial<Conversation> = {}): Conversation {
   const c: Conversation = {
     id: uid(),
@@ -149,6 +210,7 @@ function newConv(opts: Partial<Conversation> = {}): Conversation {
     effort: null,
     thinkingDisplay: "summarized",
     permissionMode: "default",
+    cwd: WORKSPACE,
     kind: "chat",
     botId: null,
     context: null,
@@ -229,6 +291,8 @@ function seedBot() {
   const run = newConv({ title: "Morning check · 26 Nov, 08:00", kind: "run", botId: id, permissionMode: "auto", createdAt: iso(-5 * 3600_000), context: mockContext(12) });
   emit(run.id, { kind: "user_message", text: 'Routine "Morning check" (scheduled run, 26 Nov, 08:00).\n\nCheck disk space and failed units.', account: "personal", model: "sonnet" });
   emit(run.id, { kind: "tool_use", toolUseId: "t1", name: "Bash", input: { command: "df -h /var" } });
+  emit(run.id, { kind: "tool_use", toolUseId: "g1", name: "mcp__gmail__send_message", input: { to: "me@example.com", subject: "Disk report", body: "/var is 92% full." } });
+  emit(run.id, { kind: "tool_result", toolUseId: "g1", isError: false, content: "Sent message 18c2.", truncated: false });
   emit(run.id, { kind: "tool_result", toolUseId: "t1", isError: false, content: "/dev/nvme0n1p3  931G  848G   83G  92% /var", truncated: false });
   const report = {
     id: uid(),
@@ -244,12 +308,16 @@ function seedBot() {
   bots.push({
     id,
     name: "Homelab watcher",
+    avatar: "homelab-3",
     instructions: "You look after bazzite. Watch disk space, containers, and failed services. Fix small things; ask before anything risky.",
     account: "personal",
     model: "sonnet",
     effort: null,
     permissionMode: "auto",
+    cwd: WORKSPACE,
     shareMemory: true,
+    connectors: ["github"],
+    mcpServers: [],
     paused: false,
     threadId: thread.id,
     folder: "/var/home/ifkash/claude-bot/workspace/bots/homelab-watcher-3f9a1c",
@@ -291,9 +359,23 @@ function seedBot() {
   });
 }
 
+function seedExtraBot(name: string, avatar: string, instructions: string, account: "personal" | "work") {
+  const thread = newConv({ title: name, kind: "bot", permissionMode: "auto", ...(name === "Plant minder" && { cwd: `${HOME}/projects/homelab` }) });
+  const id = uid();
+  thread.botId = id;
+  bots.push({
+    id, name, avatar, instructions, account, model: "sonnet", effort: null, permissionMode: "auto", cwd: thread.cwd, shareMemory: false, connectors: [], mcpServers: [],
+    paused: false, threadId: thread.id, folder: `/var/home/ifkash/claude-bot/workspace/bots/${id.slice(0, 6)}`, createdAt: iso(-3 * 86400_000), updatedAt: iso(-86400_000),
+    routines: [], reports: [], activeRuns: 0, state: "idle",
+  });
+}
+
 // -------------------------------------------------------------------- seed
 
 seedBot();
+seedExtraBot("Inbox sorter", "inbox-7", "Triage my inbox each morning and draft replies.", "work");
+seedExtraBot("Reading list", "reading-12", "Keep my reading list tidy and summarize new saves.", "personal");
+seedExtraBot("Plant minder", "plant-5", "Remind me to water the plants.", "personal");
 
 {
   const a = newConv({ title: "Disk usage on bazzite", updatedAt: iso(-3600_000), pinned: true, context: mockContext(47) });
@@ -318,7 +400,7 @@ seedBot();
     log.push({ seq: i + 1, at: new Date(t0 + i * 1500).toISOString(), event: e });
   });
   a.lastSeq = seed.length;
-  newConv({ title: "VPN rollout notes", updatedAt: iso(-86400_000 * 2), account: "work", model: "opus" });
+  newConv({ title: "VPN rollout notes", updatedAt: iso(-86400_000 * 2), account: "work", model: "opus", cwd: `${HOME}/projects/homelab` });
   newConv({ title: "Old experiment", archived: true, updatedAt: iso(-86400_000 * 9) });
 }
 
@@ -592,6 +674,142 @@ async function runTurn(id: string, text: string, attachmentIds: string[] = []) {
   }
 }
 
+
+// ------------------------------------------------------- connectors (mock)
+
+type ToolDef = [string, string, "read" | "write" | "sensitive"];
+const T = (list: ToolDef[]) => list.map(([name, description, risk]) => ({ name, description, risk }));
+const connectors: Connector[] = [
+  {
+    id: "gmail", name: "Gmail", description: "Read, search, and draft email. Sending asks first.", provider: "google", configured: true,
+    status: "connected", accountLabel: "ifkash@example.com", scopes: ["gmail.modify"], enabledInChats: true, confirmSensitive: true, error: null, connectedAt: iso(-3 * 86400_000),
+    tools: T([
+      ["search_messages", "Search messages with Gmail query syntax.", "read"],
+      ["read_message", "Read one message.", "read"],
+      ["create_draft", "Save a draft.", "write"],
+      ["label_message", "Add or remove labels.", "write"],
+      ["send_message", "Send an email.", "sensitive"],
+      ["trash_message", "Move a message to Trash.", "sensitive"],
+    ]),
+  },
+  {
+    id: "gcalendar", name: "Google Calendar", description: "See your schedule and create events.", provider: "google", configured: true,
+    status: "error", accountLabel: "ifkash@example.com", scopes: ["calendar"], enabledInChats: true, confirmSensitive: true, error: "Google rejected the refresh token. Reconnect to continue.", connectedAt: iso(-9 * 86400_000),
+    tools: T([
+      ["list_events", "List events in a date range.", "read"],
+      ["create_event", "Create an event.", "write"],
+      ["delete_event", "Delete an event.", "sensitive"],
+    ]),
+  },
+  {
+    id: "gdrive", name: "Google Drive", description: "Find and read files in Drive.", provider: "google", configured: true,
+    status: "disconnected", accountLabel: null, scopes: [], enabledInChats: false, confirmSensitive: true, error: null, connectedAt: null,
+    tools: T([
+      ["search_files", "Search files by name or content.", "read"],
+      ["read_file", "Read a file's text.", "read"],
+      ["share_file", "Share a file with someone.", "sensitive"],
+    ]),
+  },
+  {
+    id: "github", name: "GitHub", description: "Browse repositories, issues, and pull requests.", provider: "github", configured: false,
+    status: "disconnected", accountLabel: null, scopes: [], enabledInChats: false, confirmSensitive: true, error: null, connectedAt: null,
+    tools: T([
+      ["search_issues", "Search issues and pull requests.", "read"],
+      ["get_file", "Read a file from a repository.", "read"],
+      ["create_issue", "Open an issue.", "write"],
+      ["comment", "Comment on an issue or pull request.", "write"],
+      ["merge_pull_request", "Merge a pull request.", "sensitive"],
+    ]),
+  },
+];
+const providerSaved: Record<OAuthProvider, { source: "env" | "ui" | null; clientId: string | null }> = {
+  google: { source: "env", clientId: "1234-mock.apps.googleusercontent.com" },
+  github: { source: null, clientId: null },
+};
+const PROVIDER_LABEL: Record<OAuthProvider, string> = { google: "Google", github: "GitHub" };
+function providers(): OAuthProviderInfo[] {
+  return (["google", "github"] as OAuthProvider[]).map((p) => ({
+    provider: p,
+    label: PROVIDER_LABEL[p],
+    configured: providerSaved[p].source !== null,
+    source: providerSaved[p].source,
+    clientId: providerSaved[p].clientId,
+    redirectUri: `http://localhost:${PORT}/api/connectors/oauth/callback`,
+    setupUrl: p === "google" ? "https://console.cloud.google.com/apis/credentials" : "https://github.com/settings/developers",
+  }));
+}
+function connectorsState(): ConnectorsState {
+  for (const c of connectors) c.configured = providerSaved[c.provider].source !== null;
+  return { connectors, providers: providers() };
+}
+function pushConnectors() {
+  broadcast({ type: "connectors", state: connectorsState() });
+}
+const pendingOAuth = new Map<string, ConnectorId>();
+
+// ------------------------------------------------------- MCP servers (mock)
+
+const mcpList: McpServer[] = [
+  {
+    id: "mcp-notes", name: "notes", label: "Notes", transport: "http", url: "https://notes.example.com/mcp", command: null, args: [],
+    auth: "headers", headerNames: ["Authorization"], envNames: [], enabledInChats: true, enabled: true, status: "ok", error: null,
+    tools: [
+      { name: "search_notes", description: "Search notes by text.", autoApprove: true },
+      { name: "create_note", description: "Create a note with a title and a body.", autoApprove: false },
+      { name: "delete_note", description: "Delete a note by ID.", autoApprove: false },
+    ],
+    checkedAt: iso(), createdAt: iso(),
+  },
+  {
+    id: "mcp-linear", name: "linear", label: "Issue tracker", transport: "http", url: "https://mcp.tracker.example.com/mcp", command: null, args: [],
+    auth: "oauth", headerNames: [], envNames: [], enabledInChats: true, enabled: true, status: "needs_auth", error: "Sign in is needed. Select Connect.",
+    tools: [], checkedAt: iso(), createdAt: iso(),
+  },
+  {
+    id: "mcp-fs", name: "files", label: "Local files", transport: "stdio", url: null, command: "npx", args: ["-y", "@example/files-mcp", "/home/kashif/notes"],
+    auth: "none", headerNames: [], envNames: ["API_KEY"], enabledInChats: false, enabled: true, status: "error", error: "spawn npx ENOENT",
+    tools: [], checkedAt: iso(), createdAt: iso(),
+  },
+];
+const mcpPending = new Map<string, string>();
+function pushMcp() {
+  broadcast({ type: "mcp_servers", servers: mcpList });
+}
+function mcpSlug(label: string) {
+  return label.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "") || "server";
+}
+function applyMcp(s: McpServer, b: Partial<McpServerInput>) {
+  if (b.label !== undefined) s.label = b.label;
+  if (b.name) s.name = b.name;
+  if (b.transport) s.transport = b.transport;
+  if (b.url !== undefined) s.url = b.url || null;
+  if (b.command !== undefined) s.command = b.command || null;
+  if (b.args) s.args = b.args;
+  if (b.auth) s.auth = b.auth;
+  if (s.transport === "stdio") Object.assign(s, { url: null, auth: "none", headerNames: [] });
+  else Object.assign(s, { command: null, args: [], envNames: [] });
+  for (const [key, names] of [["headers", "headerNames"], ["env", "envNames"]] as const) {
+    for (const [k, v] of Object.entries(b[key] ?? {})) {
+      const list = s[names].filter((n) => n !== k);
+      s[names] = v === null ? list : [...list, k];
+    }
+  }
+  if (b.enabledInChats !== undefined) s.enabledInChats = b.enabledInChats;
+  if (b.enabled !== undefined) s.enabled = b.enabled;
+}
+function mcpCheck(s: McpServer) {
+  s.checkedAt = iso();
+  if (s.auth === "oauth" && !s.tools.length && s.status !== "ok") {
+    Object.assign(s, { status: "needs_auth", error: "Sign in is needed. Select Connect." });
+  } else if (s.transport === "stdio" && s.command === "npx") {
+    Object.assign(s, { status: "error", error: "spawn npx ENOENT" });
+  } else {
+    s.status = "ok";
+    s.error = null;
+    if (!s.tools.length) s.tools = [{ name: "echo", description: "Echo the text back.", autoApprove: false }];
+  }
+}
+
 // --------------------------------------------------------------- websocket
 
 function onMessage(ws: ServerWebSocket<unknown>, raw: string) {
@@ -705,6 +923,20 @@ async function htmlWithCsp(): Promise<Response> {
   return new Response(await r.text(), { status: r.status, headers });
 }
 
+// Terminal (mock): real shells on this machine, through the same manager the server uses.
+// A bare bash keeps it quick and free of your shell setup. Set MOCK_TERMINAL=0 to turn it off.
+const terminals = new TerminalManager({
+  homeDir: process.env.HOME ?? "/",
+  enabled: process.env.MOCK_TERMINAL !== "0",
+  shell: "/bin/bash",
+  shellArgs: ["--noprofile", "--norc", "-i"],
+  env: { ...process.env, PS1: "\\w $ " },
+  onChange: (list) => broadcast({ type: "terminals", terminals: list }),
+});
+terminals.start();
+const termSockets = terminalHandlers<{ term?: { id: string } }>(terminals);
+const termOff = () => json({ error: "The terminal is turned off." }, 404);
+
 const server = Bun.serve({
   port: PORT,
   development: false, // dev mode injects an inline HMR script that the CSP blocks
@@ -729,8 +961,12 @@ const server = Bun.serve({
       },
       POST: async (req) => {
         if (!authed()) return unauth();
-        const b = await body<{ model?: string; account?: Account; effort?: EffortLevel; thinkingDisplay?: "summarized" | "omitted" }>(req);
-        const c = newConv({ model: b.model ?? "sonnet", account: b.account ?? "personal", effort: b.effort ?? null, thinkingDisplay: b.thinkingDisplay ?? "summarized" });
+        const b = await body<{ model?: string; account?: Account; effort?: EffortLevel; thinkingDisplay?: "summarized" | "omitted"; cwd?: string }>(req);
+        const last = [...convs.values()].filter((x) => x.kind === "chat").sort((x, y) => y.updatedAt.localeCompare(x.updatedAt))[0]?.cwd;
+        const err = b.cwd ? folderError(b.cwd) : null;
+        if (err) return json({ error: err }, 400);
+        const c = newConv({ model: b.model ?? "sonnet", account: b.account ?? "personal", effort: b.effort ?? null, thinkingDisplay: b.thinkingDisplay ?? "summarized", cwd: b.cwd ?? last ?? WORKSPACE });
+        rememberFolder(c.cwd);
         return json(c);
       },
     },
@@ -739,7 +975,16 @@ const server = Bun.serve({
         if (!authed()) return unauth();
         const c = convs.get(req.params.id);
         if (!c) return json({ error: "Not found" }, 404);
-        const b = await body<{ title?: string; pinned?: boolean; archived?: boolean }>(req);
+        const b = await body<{ title?: string; pinned?: boolean; archived?: boolean; cwd?: string }>(req);
+        if (typeof b.cwd === "string" && b.cwd !== c.cwd) {
+          const err = folderError(b.cwd);
+          if (err) return json({ error: err }, 400);
+          if (c.state !== "idle") return json({ error: "Stop the running turn before you change the folder." }, 400);
+          const from = c.cwd;
+          c.cwd = b.cwd;
+          rememberFolder(b.cwd);
+          emit(c.id, { kind: "cwd_changed", from, to: b.cwd });
+        }
         if (typeof b.title === "string") c.title = b.title;
         if (typeof b.pinned === "boolean") c.pinned = b.pinned;
         if (typeof b.archived === "boolean") c.archived = b.archived;
@@ -790,13 +1035,252 @@ const server = Bun.serve({
       return json(out.slice(0, 50));
     },
     "/api/commands": () => (authed() ? json(COMMANDS) : unauth()),
-    "/api/bots": () => (authed() ? json(bots) : unauth()),
+    "/api/connectors": () => (authed() ? json(connectorsState()) : unauth()),
+    "/api/connectors/providers/:provider": {
+      PUT: async (req) => {
+        if (!authed()) return unauth();
+        const p = req.params.provider as OAuthProvider;
+        if (!(p in providerSaved)) return json({ error: "Unknown provider" }, 404);
+        if (providerSaved[p].source === "env") return json({ error: "Set on the server" }, 409);
+        const b = await body<{ clientId?: string; clientSecret?: string }>(req);
+        if (!b.clientId || !b.clientSecret) return json({ error: "Client ID and secret are required" }, 400);
+        providerSaved[p] = { source: "ui", clientId: b.clientId };
+        const st = connectorsState();
+        pushConnectors();
+        return json(st);
+      },
+      DELETE: (req) => {
+        if (!authed()) return unauth();
+        const p = req.params.provider as OAuthProvider;
+        if (!(p in providerSaved)) return json({ error: "Unknown provider" }, 404);
+        if (providerSaved[p].source === "ui") providerSaved[p] = { source: null, clientId: null };
+        const st = connectorsState();
+        pushConnectors();
+        return json(st);
+      },
+    },
+    "/api/connectors/oauth/callback": (req) => {
+      const state = new URL(req.url).searchParams.get("state") ?? "";
+      const mcpId = mcpPending.get(state);
+      if (mcpId !== undefined || state === "mcp-bad") {
+        mcpPending.delete(state);
+        const s = mcpList.find((x) => x.id === mcpId);
+        if (!s) return new Response(null, { status: 302, headers: { location: `/?view=mcp&connectError=${encodeURIComponent("The sign-in link expired. Try again.")}` } });
+        Object.assign(s, { status: "ok", error: null, checkedAt: iso(), tools: [
+          { name: "list_issues", description: "List issues in a project.", autoApprove: true },
+          { name: "create_issue", description: "Create an issue.", autoApprove: false },
+        ] });
+        pushMcp();
+        return new Response(null, { status: 302, headers: { location: `/?view=mcp&connected=${s.id}` } });
+      }
+      const id = pendingOAuth.get(state);
+      pendingOAuth.delete(state);
+      const dest = id ? `/?view=connectors&connected=${id}` : `/?view=connectors&connectError=${encodeURIComponent("The sign-in link expired. Try again.")}`;
+      if (id) {
+        const c = connectors.find((x) => x.id === id)!;
+        c.status = "connected";
+        c.error = null;
+        c.accountLabel = c.provider === "github" ? "kashifulhaque" : "ifkash@example.com";
+        c.connectedAt = iso();
+        pushConnectors();
+      }
+      return new Response(null, { status: 302, headers: { location: dest } });
+    },
+    "/api/connectors/:id": {
+      PATCH: async (req) => {
+        if (!authed()) return unauth();
+        const c = connectors.find((x) => x.id === req.params.id);
+        if (!c) return json({ error: "Not found" }, 404);
+        const b = await body<{ enabledInChats?: boolean; confirmSensitive?: boolean }>(req);
+        if (typeof b.enabledInChats === "boolean") c.enabledInChats = b.enabledInChats;
+        if (typeof b.confirmSensitive === "boolean") c.confirmSensitive = b.confirmSensitive;
+        pushConnectors();
+        return json(c);
+      },
+      DELETE: (req) => {
+        if (!authed()) return unauth();
+        const c = connectors.find((x) => x.id === req.params.id);
+        if (!c) return json({ error: "Not found" }, 404);
+        Object.assign(c, { status: "disconnected", accountLabel: null, scopes: [], error: null, connectedAt: null });
+        pushConnectors();
+        return json(c);
+      },
+    },
+    "/api/connectors/:id/connect": {
+      POST: (req) => {
+        if (!authed()) return unauth();
+        const c = connectors.find((x) => x.id === req.params.id);
+        if (!c) return json({ error: "Not found" }, 404);
+        if (providerSaved[c.provider].source === null) return json({ error: `Set up ${PROVIDER_LABEL[c.provider]} first` }, 409);
+        const state = uid();
+        pendingOAuth.set(state, c.id);
+        return json({ url: `/api/connectors/oauth/callback?code=x&state=${state}` });
+      },
+    },
+    "/api/connectors/:id/test": {
+      POST: async (req) => {
+        if (!authed()) return unauth();
+        const c = connectors.find((x) => x.id === req.params.id);
+        if (!c) return json({ error: "Not found" }, 404);
+        await sleep(400);
+        return json(c.status === "connected" ? { ok: true, accountLabel: c.accountLabel } : { ok: false, error: c.error ?? "Not connected." });
+      },
+    },
+    "/api/mcp-servers": {
+      GET: () => (authed() ? json(mcpList) : unauth()),
+      POST: async (req) => {
+        if (!authed()) return unauth();
+        const b = await body<McpServerInput>(req);
+        let name = b.name || mcpSlug(b.label);
+        if (mcpList.some((x) => x.name === name)) name = `${name}-2`;
+        const s: McpServer = {
+          id: uid(), name, label: b.label, transport: b.transport, url: null, command: null, args: [], auth: "none", headerNames: [], envNames: [],
+          enabledInChats: true, enabled: true, status: "unknown", error: null, tools: [], checkedAt: null, createdAt: iso(),
+        };
+        applyMcp(s, b);
+        await sleep(700);
+        mcpCheck(s);
+        mcpList.push(s);
+        pushMcp();
+        return json(s);
+      },
+    },
+    "/api/mcp-servers/:id": {
+      PATCH: async (req) => {
+        if (!authed()) return unauth();
+        const s = mcpList.find((x) => x.id === req.params.id);
+        if (!s) return json({ error: "Not found" }, 404);
+        const b = await body<Partial<McpServerInput>>(req);
+        applyMcp(s, b);
+        if (b.transport || b.url !== undefined || b.command !== undefined || b.args || b.auth || b.headers || b.env) {
+          await sleep(500);
+          mcpCheck(s);
+        }
+        pushMcp();
+        return json(s);
+      },
+      DELETE: (req) => {
+        if (!authed()) return unauth();
+        const i = mcpList.findIndex((x) => x.id === req.params.id);
+        if (i < 0) return json({ error: "Not found" }, 404);
+        mcpList.splice(i, 1);
+        pushMcp();
+        return json({ ok: true });
+      },
+    },
+    "/api/mcp-servers/:id/check": {
+      POST: async (req) => {
+        if (!authed()) return unauth();
+        const s = mcpList.find((x) => x.id === req.params.id);
+        if (!s) return json({ error: "Not found" }, 404);
+        await sleep(600);
+        mcpCheck(s);
+        pushMcp();
+        return json(s);
+      },
+    },
+    "/api/mcp-servers/:id/connect": {
+      POST: (req) => {
+        if (!authed()) return unauth();
+        const s = mcpList.find((x) => x.id === req.params.id);
+        if (!s) return json({ error: "Not found" }, 404);
+        if (s.auth !== "oauth") return json({ error: "This server doesn't use OAuth." }, 400);
+        const state = uid();
+        mcpPending.set(state, s.id);
+        return json({ url: `/api/connectors/oauth/callback?code=x&state=${state}` });
+      },
+    },
+    "/api/mcp-servers/:id/tools/:tool": {
+      PUT: async (req) => {
+        if (!authed()) return unauth();
+        const s = mcpList.find((x) => x.id === req.params.id);
+        const t = s?.tools.find((x) => x.name === req.params.tool);
+        if (!s || !t) return json({ error: "That tool isn't on this server. Check the server again." }, 400);
+        t.autoApprove = (await body<{ autoApprove: boolean }>(req)).autoApprove === true;
+        pushMcp();
+        return json(s);
+      },
+    },
+    "/api/folders": (req) => {
+      if (!authed()) return unauth();
+      const q = new URL(req.url).searchParams;
+      const path = q.get("path") || (q.get("start") === "workspace" ? WORKSPACE : ([...convs.values()].filter((x) => x.kind === "chat").sort((x, y) => y.updatedAt.localeCompare(x.updatedAt))[0]?.cwd ?? WORKSPACE));
+      const err = folderError(path);
+      return err ? json({ error: err }, 400) : json(listFolders(path));
+    },
+    "/api/bots": {
+      GET: () => (authed() ? json(bots) : unauth()),
+      POST: async (req) => {
+        if (!authed()) return unauth();
+        const b = await body<BotInput>(req);
+        const err = b.cwd ? folderError(b.cwd) : null;
+        if (err) return json({ error: err }, 400);
+        const thread = newConv({ title: b.name, kind: "bot", permissionMode: b.permissionMode ?? "auto", cwd: b.cwd ?? WORKSPACE });
+        const id = uid();
+        thread.botId = id;
+        const bot: BotSummary = {
+          id, name: b.name, avatar: b.avatar ?? uid().slice(0, 8), instructions: b.instructions, account: b.account ?? "personal", model: b.model ?? "sonnet", effort: b.effort ?? null,
+          permissionMode: b.permissionMode ?? "auto", cwd: thread.cwd, shareMemory: b.shareMemory ?? false, connectors: b.connectors ?? [], mcpServers: b.mcpServers ?? [],
+          paused: false, threadId: thread.id, folder: `/var/home/ifkash/claude-bot/workspace/bots/${id.slice(0, 6)}`, createdAt: iso(), updatedAt: iso(),
+          routines: [], reports: [], activeRuns: 0, state: "idle",
+        };
+        bots.push(bot);
+        broadcast({ type: "bots", bots });
+        return json(bot);
+      },
+    },
+    "/api/bots/:id": {
+      PATCH: async (req) => {
+        if (!authed()) return unauth();
+        const bot = bots.find((x) => x.id === req.params.id);
+        if (!bot) return json({ error: "Not found" }, 404);
+        const patch = await body<Partial<BotInput> & { paused?: boolean }>(req);
+        if (patch.cwd && patch.cwd !== bot.cwd) {
+          const err = folderError(patch.cwd);
+          if (err) return json({ error: err }, 400);
+          const thread = convs.get(bot.threadId);
+          if (thread) {
+            const from = thread.cwd;
+            thread.cwd = patch.cwd;
+            emit(thread.id, { kind: "cwd_changed", from, to: patch.cwd });
+          }
+          rememberFolder(patch.cwd);
+        }
+        Object.assign(bot, patch, { updatedAt: iso() });
+        broadcast({ type: "bots", bots });
+        return json(bot);
+      },
+    },
     "/api/bots/:id/runs": (req) => json([...convs.values()].filter((c) => c.botId === req.params.id && c.kind === "run")),
     "/api/bots/:id/memory": () =>
       json({ bot: "# Homelab watcher: memory\n\n- bazzite /var fills up from Podman images; prune monthly.\n- The user prefers a report only when action is needed.", shared: "# Shared memory\n\n- The user is ifkash. Home server: bazzite." }),
     "/api/approvals": () => (authed() ? json([...approvals.values()].filter((a) => a.status === "pending")) : unauth()),
     "/api/accounts": () => (authed() ? json(accounts) : unauth()),
     "/api/models": (req) => (authed() ? json(modelsFor(new URL(req.url).searchParams.get("account") === "work" ? "work" : "personal")) : unauth()),
+    "/api/terminals": {
+      GET: () => (!authed() ? unauth() : !terminals.enabled ? termOff() : json(terminals.list())),
+      POST: async (req) => {
+        if (!authed()) return unauth();
+        if (!terminals.enabled) return termOff();
+        try {
+          return json(terminals.create(await body<{ cwd?: string; cols: number; rows: number }>(req)));
+        } catch (err) {
+          return json({ error: err instanceof Error ? err.message : "Failed." }, 400);
+        }
+      },
+    },
+    "/api/terminals/:id": {
+      PATCH: async (req) => {
+        if (!authed()) return unauth();
+        try {
+          const t = terminals.rename(req.params.id, (await body<{ title: string }>(req)).title);
+          return t ? json(t) : json({ error: "Not found" }, 404);
+        } catch (err) {
+          return json({ error: err instanceof Error ? err.message : "Failed." }, 400);
+        }
+      },
+      DELETE: (req) => (!authed() ? unauth() : terminals.remove(req.params.id) ? json({ ok: true }) : json({ error: "Not found" }, 404)),
+    },
     "/api/push/key": () => (authed() ? json({ publicKey: process.env.MOCK_VAPID_PUBLIC_KEY ?? null }) : unauth()),
     "/api/push/subscribe": { POST: () => json({ ok: true }) },
     "/api/push/unsubscribe": { POST: () => json({ ok: true }) },
@@ -807,6 +1291,12 @@ const server = Bun.serve({
     if (url.pathname === "/ws") {
       if (!authed()) return new Response("Unauthorized", { status: 401 });
       return srv.upgrade(req) ? undefined : new Response("Upgrade failed", { status: 400 });
+    }
+    const termId = terminalSocketId(url.pathname);
+    if (termId !== null) {
+      if (!authed()) return new Response("Unauthorized", { status: 401 });
+      if (!terminals.enabled || !terminals.has(termId)) return new Response("Not found", { status: 404 });
+      return srv.upgrade(req, { data: { term: { id: termId } } } as never) ? undefined : new Response("Upgrade failed", { status: 400 });
     }
     // Fixed-URL static files: /manifest.webmanifest, /sw.js, /icons/*.
     const rel = decodeURIComponent(url.pathname).replace(/^\/+/, "");
@@ -822,15 +1312,21 @@ const server = Bun.serve({
   },
   websocket: {
     open(ws) {
+      if ((ws.data as { term?: unknown } | undefined)?.term) return termSockets.open(ws as never);
       sockets.add(ws);
       sendTo(ws, { type: "ready", serverTime: iso() });
       sendTo(ws, { type: "accounts", accounts });
       sendTo(ws, { type: "bots", bots });
+      sendTo(ws, { type: "connectors", state: connectorsState() });
+      sendTo(ws, { type: "mcp_servers", servers: mcpList });
+      if (terminals.enabled) sendTo(ws, { type: "terminals", terminals: terminals.list() });
     },
     message(ws, raw) {
+      if ((ws.data as { term?: unknown } | undefined)?.term) return termSockets.message(ws as never, raw as string | Buffer);
       onMessage(ws, String(raw));
     },
     close(ws) {
+      if ((ws.data as { term?: unknown } | undefined)?.term) return termSockets.close(ws as never);
       sockets.delete(ws);
       for (const s of subs.values()) s.delete(ws);
     },

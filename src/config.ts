@@ -10,6 +10,12 @@ export interface VapidConfig {
   subject: string;
 }
 
+/** An OAuth client ID and secret for one provider. */
+export interface OAuthClientConfig {
+  clientId: string;
+  clientSecret: string;
+}
+
 export interface Config {
   host: string;
   port: number;
@@ -40,6 +46,12 @@ export interface Config {
   timeZone: string;
   /** How often the scheduler looks for due routines. */
   schedulerTickMs: number;
+  /** OAuth clients from the environment. Each is null unless both the ID and the secret are set. */
+  oauth: { google: OAuthClientConfig | null; github: OAuthClientConfig | null };
+  /** The web terminal. TERMINAL_ENABLED=0 turns it off. */
+  terminal: { enabled: boolean; maxSessions: number; idleMs: number };
+  /** Exa web search. Null when EXA_API_KEY is unset or EXA_ENABLED=0. */
+  exa: { apiKey: string } | null;
 }
 
 type Env = Record<string, string | undefined>;
@@ -102,6 +114,12 @@ function loadVapid(env: Env, dataDir: string, origin: string, rpId: string): Vap
   return { ...keys, subject };
 }
 
+function oauthFrom(env: Env, prefix: string): OAuthClientConfig | null {
+  const clientId = (env[`${prefix}_OAUTH_CLIENT_ID`] ?? env[`${prefix}_CLIENT_ID`])?.trim();
+  const clientSecret = (env[`${prefix}_OAUTH_CLIENT_SECRET`] ?? env[`${prefix}_CLIENT_SECRET`])?.trim();
+  return clientId && clientSecret ? { clientId, clientSecret } : null;
+}
+
 /** Builds the configuration from environment variables and creates the data and workspace folders. */
 export function loadConfig(env: Env = process.env): Config {
   const host = env.HOST ?? "127.0.0.1";
@@ -162,6 +180,13 @@ export function loadConfig(env: Env = process.env): Config {
     version: readVersion(),
     timeZone: env.BOT_TIME_ZONE || env.TZ || Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
     schedulerTickMs: intFrom(env, "SCHEDULER_TICK_MS", 20_000),
+    oauth: { google: oauthFrom(env, "GOOGLE"), github: oauthFrom(env, "GITHUB") },
+    terminal: {
+      enabled: env.TERMINAL_ENABLED !== "0",
+      maxSessions: Math.floor(intFrom(env, "TERMINAL_MAX_SESSIONS", 8)),
+      idleMs: intFrom(env, "TERMINAL_IDLE_HOURS", 24) * 3600_000,
+    },
+    exa: env.EXA_ENABLED !== "0" && env.EXA_API_KEY?.trim() ? { apiKey: env.EXA_API_KEY.trim() } : null,
   };
 }
 

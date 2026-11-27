@@ -173,6 +173,70 @@ export const MIGRATIONS: string[] = [
   );
   CREATE INDEX bot_reports_bot ON bot_reports (bot_id, created_at DESC);
   `,
+  `
+  ALTER TABLE bots ADD COLUMN connectors TEXT NOT NULL DEFAULT '[]';
+  ALTER TABLE bots ADD COLUMN mcp_servers TEXT NOT NULL DEFAULT '[]';
+
+  CREATE TABLE oauth_clients (
+    provider TEXT PRIMARY KEY,
+    client_id TEXT NOT NULL,
+    client_secret_enc TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+
+  CREATE TABLE connections (
+    connector TEXT PRIMARY KEY,
+    account_label TEXT,
+    scopes TEXT NOT NULL DEFAULT '[]',
+    token_enc TEXT,
+    status TEXT NOT NULL DEFAULT 'disconnected',
+    error TEXT,
+    enabled_in_chats INTEGER NOT NULL DEFAULT 1,
+    confirm_sensitive INTEGER NOT NULL DEFAULT 1,
+    connected_at TEXT,
+    updated_at TEXT NOT NULL
+  );
+
+  CREATE TABLE oauth_states (
+    state TEXT PRIMARY KEY,
+    connector TEXT NOT NULL,
+    verifier TEXT NOT NULL,
+    expires_at INTEGER NOT NULL
+  );
+  `,
+  `
+  ALTER TABLE oauth_states ADD COLUMN kind TEXT NOT NULL DEFAULT 'connector';
+
+  CREATE TABLE mcp_servers (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    label TEXT NOT NULL,
+    transport TEXT NOT NULL,
+    url TEXT,
+    command TEXT,
+    args TEXT NOT NULL DEFAULT '[]',
+    auth TEXT NOT NULL DEFAULT 'none',
+    headers_enc TEXT,
+    env_enc TEXT,
+    oauth_enc TEXT,
+    enabled_in_chats INTEGER NOT NULL DEFAULT 1,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    status TEXT NOT NULL DEFAULT 'unknown',
+    error TEXT,
+    tools TEXT NOT NULL DEFAULT '[]',
+    checked_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+  `,
+  `
+  ALTER TABLE bots ADD COLUMN avatar TEXT;
+  UPDATE bots SET avatar = id WHERE avatar IS NULL;
+  `,
+  `
+  ALTER TABLE conversations ADD COLUMN cwd TEXT;
+  ALTER TABLE bots ADD COLUMN cwd TEXT;
+  `,
 ];
 
 export function migrate(db: Database): void {
