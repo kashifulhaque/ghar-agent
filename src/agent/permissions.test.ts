@@ -192,3 +192,42 @@ describe("handlerRequestInfo", () => {
     expect((await p).behavior).toBe("deny");
   });
 });
+
+describe("computer tools in canUseTool", () => {
+  const opts = { signal: new AbortController().signal, toolUseID: "t1" } as never;
+
+  test("screenshot, status, and power on pass without a card", async () => {
+    const { broker, events, store } = setup();
+    const can = broker.canUseTool("c1");
+    expect(await can("mcp__computer__computer", { action: "screenshot" }, opts)).toMatchObject({ behavior: "allow" });
+    expect(await can("mcp__computer__status", {}, opts)).toMatchObject({ behavior: "allow" });
+    expect(await can("mcp__computer__power", { on: true }, opts)).toMatchObject({ behavior: "allow" });
+    expect(events).toEqual([]);
+    expect(store.listAudit("c1").map((a) => a.decision)).toEqual(["allowed:auto", "allowed:auto", "allowed:auto"]);
+  });
+
+  test("other actions, shell, and power off ask", async () => {
+    const { broker, events } = setup();
+    const can = broker.canUseTool("c1");
+    const calls = [
+      can("mcp__computer__computer", { action: "left_click", coordinate: [1, 2] }, opts),
+      can("mcp__computer__shell", { command: "ls" }, opts),
+      can("mcp__computer__power", { on: false }, opts),
+    ];
+    expect(events.map((e) => (e.kind === "approval_request" ? e.approval.title : ""))).toEqual([
+      "Computer: left_click at (1, 2)",
+      "Computer shell: ls",
+      "Turn the computer off and save its state",
+    ]);
+    for (const a of broker.pendingApprovals()) broker.decide(a.id, "deny");
+    await Promise.all(calls);
+  });
+
+  test("request itself always asks, so the power handler can ask in bypass mode", async () => {
+    const { broker, events } = setup();
+    const p = broker.request("c1", "mcp__computer__power", { on: true });
+    expect(events[0]).toMatchObject({ kind: "approval_request", approval: { title: "Turn the computer on" } });
+    broker.decide(broker.pendingApprovals()[0]!.id, "allow");
+    expect(await p).toMatchObject({ behavior: "allow" });
+  });
+});

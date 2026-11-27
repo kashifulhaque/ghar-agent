@@ -24,12 +24,14 @@ import {
   openConnectors,
   openFiles,
   openMcp,
+  openComputer,
   openTerminal,
   pending,
   selectConversation,
   sidebarOpen,
 } from "../lib/store.ts";
 import { terminalEnabled } from "../lib/terminal.ts";
+import { computerState } from "../lib/computer.ts";
 import { refreshUsage, usageRefreshing } from "../lib/usage.ts";
 import { botForm } from "./Bots.tsx";
 import { Mark } from "./EmptyState.tsx";
@@ -126,6 +128,12 @@ export function HomePage() {
             <button type="button" class="btn small" onClick={() => openFiles()}>
               <Icon name="folder" size={16} /> Files
             </button>
+            {computerState.value?.enabled && (
+              <button type="button" class="btn small" onClick={() => openComputer()}>
+                <Icon name="monitor" size={16} /> Computer
+                {computerState.value.power === "on" && <span class="side-dot on" role="img" aria-label="On" />}
+              </button>
+            )}
             {terminalEnabled.value && (
               <button type="button" class="btn small" onClick={() => openTerminal()}>
                 <Icon name="terminal" size={16} /> Terminal

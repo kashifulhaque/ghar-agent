@@ -21,6 +21,8 @@ cd ~/claude-bot
 /home/linuxbrew/.linuxbrew/bin/bun install --frozen-lockfile --production
 mkdir -p ~/.config/systemd/user data
 install -m 0644 deploy/claude-bot.service ~/.config/systemd/user/claude-bot.service
+# The computer runtime: image and Quadlet. provision.sh builds the disk once (see README).
+bash deploy/computer/install.sh
 systemctl --user daemon-reload
 systemctl --user enable claude-bot >/dev/null 2>&1
 systemctl --user restart claude-bot

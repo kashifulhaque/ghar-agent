@@ -9,3 +9,4 @@ export const loadShiki = (): Promise<{ create(): Promise<HighlighterCore> }> => 
 export const loadKatex = (): Promise<{ default: typeof import("katex").default }> => load("/vendor/katex.js");
 export const loadMermaid = (): Promise<{ default: typeof import("mermaid").default }> => load("/vendor/mermaid.js");
 export const loadXterm = (): Promise<typeof import("../vendor/xterm.ts")> => load("/vendor/xterm.js");
+export const loadNovnc = (): Promise<typeof import("../vendor/novnc.ts")> => load("/vendor/novnc.js");

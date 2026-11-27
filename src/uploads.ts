@@ -80,6 +80,30 @@ export class UploadService {
     return attachment;
   }
 
+  /** Stores bytes the server made, such as a screenshot from a tool, as an upload of the conversation. */
+  saveGenerated(conversationId: string, name: string, bytes: Uint8Array): Attachment {
+    const imageMime = sniffImage(bytes);
+    const id = crypto.randomUUID();
+    const clean = sanitizeName(name);
+    const dir = join(this.root, conversationId);
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    chmodSync(this.root, 0o700);
+    chmodSync(dir, 0o700);
+    const path = join(dir, `${id}-${clean}`);
+    writeFileSync(path, bytes, { mode: 0o600 });
+    chmodSync(path, 0o600);
+    const attachment: Attachment = {
+      id,
+      name: clean,
+      mime: imageMime ?? "application/octet-stream",
+      size: bytes.length,
+      kind: imageMime ? "image" : "file",
+      path,
+    };
+    this.store.insertUpload(conversationId, attachment);
+    return attachment;
+  }
+
   /** Deletes a conversation's uploaded files from disk. The upload rows go with the conversation. */
   removeFiles(conversationId: string): void {
     // The ID names the folder, so refuse anything that isn't a plain name.

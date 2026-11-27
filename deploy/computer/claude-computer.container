@@ -1,0 +1,17 @@
+[Unit]
+Description=Claude bot computer (QEMU in a container)
+
+[Container]
+Image=localhost/claude-computer:latest
+ContainerName=claude-computer
+AddDevice=/dev/kvm
+Volume=%h/.local/share/claude-bot-computer:/computer:Z
+# Pass only these two settings; the env file also holds server secrets.
+Environment=COMPUTER_MEMORY_MIB
+Environment=COMPUTER_CPUS
+Environment=COMPUTER_NO_LOADVM
+
+[Service]
+EnvironmentFile=-%h/.config/claude-bot/env
+TimeoutStopSec=120
+Restart=no

@@ -1,6 +1,6 @@
 import type { AccountState, BotSummary, ConnectorsState, Conversation, McpServer, ServerMessage, StoredEvent } from "./shared/protocol.ts";
 
-import type { TerminalSession } from "./shared/protocol.ts";
+import type { ComputerState, TerminalSession } from "./shared/protocol.ts";
 
 /** What the agent runtime needs to tell connected browsers. The WebSocket hub implements it. */
 export interface Publisher {
@@ -17,6 +17,8 @@ export interface Publisher {
   mcpServers?(servers: McpServer[]): void;
   /** Optional for the same reason. */
   terminals?(terminals: TerminalSession[]): void;
+  /** Optional for the same reason. */
+  computer?(state: ComputerState): void;
   error(message: string, conversationId?: string): void;
 }
 
@@ -53,6 +55,9 @@ export class Bus implements Publisher {
   }
   terminals(terminals: TerminalSession[]): void {
     for (const l of this.listeners) l.terminals?.(terminals);
+  }
+  computer(state: ComputerState): void {
+    for (const l of this.listeners) l.computer?.(state);
   }
   error(message: string, conversationId?: string): void {
     for (const l of this.listeners) l.error(message, conversationId);

@@ -27,6 +27,8 @@ import { PushService } from "./push.ts";
 import type { Account, Health } from "./shared/protocol.ts";
 import { Hub, type WsData } from "./ws/hub.ts";
 import { TerminalManager } from "./terminal/manager.ts";
+import { ComputerManager } from "./computer/manager.ts";
+import { VNC_SOCKET_PATH, upgradeVnc, vncHandlers } from "./computer/socket.ts";
 import { terminalHandlers, terminalSocketId, upgradeTerminal } from "./terminal/socket.ts";
 
 const repoRoot = resolve(import.meta.dir, "..");
@@ -123,6 +125,8 @@ export interface AppOptions {
   connectorFetch?: typeof fetch;
   /** Overrides the terminal's shell, for tests. Defaults to $SHELL. */
   terminalShell?: string;
+  /** Replaces the computer manager, for tests with a fake QEMU. */
+  computer?: ComputerManager;
   /** Replaces the MCP marketplace, for tests that must not reach the registry. */
   marketplace?: Marketplace;
 }
@@ -165,11 +169,18 @@ export async function createApp(cfg: Config, options: AppOptions = {}) {
     audit: (decision, detail) => store.audit(null, "terminal", detail, decision),
   });
   terminals.start();
-  const hub = new Hub({ cfg, auth, store, sessions, accounts, push, bots, connectors, terminals, mcp });
+  const computer =
+    options.computer ??
+    new ComputerManager({ cfg: cfg.computer, audit: (decision, detail) => store.audit(null, "computer", detail, decision) });
+  computer.subscribe((state) => bus.computer(state));
+  sessions.computer = computer;
+  const hub = new Hub({ cfg, auth, store, sessions, accounts, push, bots, connectors, terminals, mcp, computer });
   bus.attach(hub);
   sessions.recover();
   if (options.scheduler !== false) bots.start();
   if (options.scheduler !== false) mcp.start();
+  // Restores host services that an earlier run stopped, or adopts a computer that's still on.
+  void computer.start().catch((err) => logError("Computer start-up check failed", err));
 
   const files = new FileIndex({
     roots: [cfg.workspaceDir, cfg.homeDir],
@@ -189,6 +200,7 @@ export async function createApp(cfg: Config, options: AppOptions = {}) {
   };
   const authLimiter = new RateLimiter(20, 60_000);
   const termSockets = terminalHandlers<WsData>(terminals);
+  const vncSockets = vncHandlers<WsData>(computer);
   // Assigned after Bun.serve starts. Handlers run only once the server is up.
   let server!: ReturnType<typeof Bun.serve<WsData>>;
 
@@ -575,6 +587,19 @@ export async function createApp(cfg: Config, options: AppOptions = {}) {
         return json({ ok: true });
       }),
     },
+    "/api/computer": {
+      GET: api(() => {
+        if (!computer.enabled) throw new HttpError(404, "The computer is turned off.");
+        return json(computer.state());
+      }),
+    },
+    "/api/computer/power": {
+      POST: api(async (req) => {
+        if (!computer.enabled) throw new HttpError(404, "The computer is turned off.");
+        const body = await readJson(req, z.object({ on: z.boolean() }));
+        return json(computer.requestPower(body.on).state);
+      }),
+    },
     "/api/push/key": { GET: api(() => json({ publicKey: push.publicKey })) },
     "/api/push/subscribe": {
       POST: api(async (req) => {
@@ -695,15 +720,18 @@ export async function createApp(cfg: Config, options: AppOptions = {}) {
       if (terminalId !== null) {
         return upgradeTerminal(req, srv, terminalId, { subs: new Set<string>(), replays: new Map<string, number>() }, { cfg, auth, terminals }) ?? undefined;
       }
+      if (pathname === VNC_SOCKET_PATH) {
+        return upgradeVnc(req, srv, { subs: new Set<string>(), replays: new Map<string, number>() }, { cfg, auth, computer }) ?? undefined;
+      }
       return new Response("Not found", { status: 404, headers: SECURITY_HEADERS });
     },
     websocket: {
       ...hub.websocket,
-      // Terminal sockets carry `data.term` and skip the hub's handlers.
-      open: (ws) => (ws.data.term ? termSockets.open(ws) : hub.websocket.open?.(ws)),
-      message: (ws, raw) => (ws.data.term ? termSockets.message(ws, raw) : hub.websocket.message?.(ws, raw)),
-      close: (ws, code, reason) => (ws.data.term ? termSockets.close(ws) : hub.websocket.close?.(ws, code, reason)),
-      drain: (ws) => (ws.data.term ? undefined : hub.websocket.drain?.(ws)),
+      // Terminal sockets carry `data.term` and display sockets `data.vnc`. Both skip the hub's handlers.
+      open: (ws) => (ws.data.term ? termSockets.open(ws) : ws.data.vnc ? vncSockets.open(ws) : hub.websocket.open?.(ws)),
+      message: (ws, raw) => (ws.data.term ? termSockets.message(ws, raw) : ws.data.vnc ? vncSockets.message(ws, raw) : hub.websocket.message?.(ws, raw)),
+      close: (ws, code, reason) => (ws.data.term ? termSockets.close(ws) : ws.data.vnc ? vncSockets.close(ws) : hub.websocket.close?.(ws, code, reason)),
+      drain: (ws) => (ws.data.term ? undefined : ws.data.vnc ? vncSockets.drain(ws) : hub.websocket.drain?.(ws)),
     },
     error(err) {
       logError("Unhandled server error", err);
@@ -727,11 +755,13 @@ export async function createApp(cfg: Config, options: AppOptions = {}) {
     connectors,
     mcp,
     terminals,
+    computer,
     async stop() {
       bots.stop();
       mcp.stop();
       sessions.shutdown();
       await terminals.shutdown();
+      await computer.shutdown();
       await server.stop(true);
       db.close();
     },

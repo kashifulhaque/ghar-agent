@@ -6,6 +6,8 @@ import { Collapse } from "./Collapse.tsx";
 import { Hl } from "./Hl.tsx";
 import { parseConnectorTool } from "../lib/connectors.ts";
 import { parseMcpTool } from "../lib/mcp.ts";
+import { computerState, parseComputerTool, resultImages } from "../lib/computer.ts";
+import { openComputer } from "../lib/store.ts";
 import { Icon, toolIconName } from "./Icon.tsx";
 import { Markdown } from "./Markdown.tsx";
 import { ThinkingBlock } from "./ThinkingBlock.tsx";
@@ -70,16 +72,27 @@ function parseNumbered(content: string): { start: number; code: string } | null 
 function Result({ b }: { b: ToolBlock }) {
   const r = b.result!;
   const name = b.use.name;
+  const shots = resultImages(r.ev as typeof r.ev & Record<string, unknown>);
+  // A screenshot's data URL is the picture, not text to read.
+  const text = shots.length ? r.ev.content
+        .replace(/^!\[Image\]\(\/api\/uploads\/[\w-]+\)$/gm, "")
+        .replace(/data:image\/[a-z]+;base64,[A-Za-z0-9+/=]+/g, "")
+        .trim() : r.ev.content;
   const path = typeof b.use.input.file_path === "string" ? b.use.input.file_path : "";
   const numbered = name === "Read" && !r.ev.isError ? parseNumbered(r.ev.content) : null;
   return (
     <div class="tres">
-      <p class="eyebrow">{r.ev.isError ? "Error output" : name === "Read" ? "File" : "Output"}</p>
-      {numbered ? (
+      <p class="eyebrow">{r.ev.isError ? "Error output" : name === "Read" ? "File" : shots.length ? "Screen" : "Output"}</p>
+      {shots.map((src) => (
+        <figure class="cmp-shot" key={src.slice(0, 80) + src.length}>
+          <img src={src} alt="Screenshot of the computer" loading="lazy" />
+        </figure>
+      ))}
+      {shots.length > 0 && !text ? null : numbered ? (
         <Hl code={numbered.code} lang={langFromPath(path)} numbered start={numbered.start} />
       ) : (
         <pre class={`raw out ${r.ev.isError ? "err" : ""}`}>
-          <code>{r.ev.content || "(empty)"}</code>
+          <code>{text || "(empty)"}</code>
         </pre>
       )}
       {r.ev.truncated && <p class="tin-note">Output was truncated.</p>}
@@ -102,6 +115,7 @@ export function ToolCard({ block, ctx, nested = false }: { block: ToolBlock; ctx
       : NaN;
   const steps = block.children.filter((c) => c.kind === "tool").length;
   const conn = parseConnectorTool(use.name) ?? parseMcpTool(use.name);
+  const comp = parseComputerTool(use.name, use.input);
   const subType = typeof use.input.subagent_type === "string" ? use.input.subagent_type : "";
 
   return (
@@ -111,16 +125,16 @@ export function ToolCard({ block, ctx, nested = false }: { block: ToolBlock; ctx
         class="tool-head"
         aria-expanded={open}
         onClick={() => setOpen(!open)}
-        aria-label={`${conn ? `${conn.label}, ${conn.action}` : use.name}${summary ? `: ${summary}` : ""}. ${STATUS_LABEL[st]}.`}
+        aria-label={`${comp ? `Computer, ${comp.label}` : conn ? `${conn.label}, ${conn.action}` : use.name}${!comp && summary ? `: ${summary}` : ""}. ${STATUS_LABEL[st]}.`}
       >
         <span class="tool-ico">
-          <Icon name={conn?.icon ?? toolIconName(use.name)} size={17} />
+          <Icon name={comp?.icon ?? conn?.icon ?? toolIconName(use.name)} size={17} />
         </span>
         <span class="tool-name mono">
-          {isSub && subType ? subType : conn ? `${conn.label} · ${conn.action}` : use.name.replace(/^mcp__/, "").replace(/__/g, " · ")}
+          {comp ? "Computer" : isSub && subType ? subType : conn ? `${conn.label} · ${conn.action}` : use.name.replace(/^mcp__/, "").replace(/__/g, " · ")}
         </span>
         {isSub && <span class="tag">Haiku</span>}
-        <span class="tool-sum">{summary}</span>
+        <span class="tool-sum">{comp ? comp.label : summary}</span>
         <span class="tool-meta">
           {isSub && steps > 0 && (
             <span class="num">
@@ -139,6 +153,13 @@ export function ToolCard({ block, ctx, nested = false }: { block: ToolBlock; ctx
       </button>
       <Collapse open={open}>
         <div class="tool-body">
+          {comp && computerState.value?.enabled && (
+            <p class="cmp-open">
+              <button type="button" class="btn small" onClick={() => openComputer()}>
+                <Icon name="monitor" size={14} /> Open computer
+              </button>
+            </p>
+          )}
           <ToolInput name={use.name} input={use.input} />
           {block.children.length > 0 && (
             <div class="sub" role="group" aria-label="Subagent activity">

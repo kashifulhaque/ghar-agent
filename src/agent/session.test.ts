@@ -1138,4 +1138,47 @@ describe("per-chat tool selection", () => {
     // A no-op patch on a bot thread still works.
     expect(t.sessions.patchConversation(thread.id, { mcpServers: null, title: "Renamed" }).title).toBe("Renamed");
   });
+
+  test("saves image blocks of a tool result as uploads and references them in the event text", async () => {
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+    const t = setup(() => [
+      init(),
+      assistant([{ type: "tool_use", id: "tu1", name: "mcp__computer__computer", input: { action: "screenshot" } }]),
+      toolResult("tu1", [
+        { type: "text", text: "Done: left_click." },
+        { type: "image", source: { type: "base64", media_type: "image/png", data: png.toString("base64") } },
+      ]),
+      assistant([{ type: "text", text: "ok" }]),
+      result(0),
+    ]);
+    const conv = t.sessions.createConversation({});
+    t.sessions.send(conv.id, "look");
+    await until(() => t.bus.kinds().includes("turn_result"));
+    const res = t.bus.events.map((e) => e.event).find((e) => e.kind === "tool_result") as Extract<UiEvent, { kind: "tool_result" }>;
+    const m = /^Done: left_click\.\n\n!\[Image\]\(\/api\/uploads\/([\w-]+)\)$/.exec(res.content);
+    expect(m).not.toBeNull();
+    const upload = t.sessions.uploads.find(m![1]!)!;
+    expect(upload).toMatchObject({ kind: "image", mime: "image/png", conversationId: conv.id });
+    expect(Array.from(readFileSync(upload.path))).toEqual(Array.from(png));
+  });
+
+  test("loads the computer MCP server only when the computer is enabled", async () => {
+    const { ComputerManager } = await import("../computer/manager.ts");
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "cb-cmp-")));
+    writeFileSync(join(dir, "disk.qcow2"), "");
+    for (const [enabled, expectLoaded] of [[true, true], [false, false]] as const) {
+      const t = setup(() => fullTurn(0), { COMPUTER_DIR: dir, ...(enabled ? { COMPUTER_ENABLED: "1" } : {}) });
+      t.sessions.computer = new ComputerManager({ cfg: t.cfg.computer });
+      const conv = t.sessions.createConversation({});
+      t.sessions.send(conv.id, "x");
+      await until(() => t.bus.kinds().includes("turn_result"));
+      const o = t.calls.options[0]!;
+      expect(Object.keys(o.mcpServers ?? {}).includes("computer")).toBe(expectLoaded);
+      expect(o.allowedTools?.includes("mcp__computer__status")).toBe(expectLoaded);
+      expect(o.allowedTools).not.toContain("mcp__computer__shell");
+      expect(o.allowedTools).not.toContain("mcp__computer__computer");
+      expect(o.allowedTools).not.toContain("mcp__computer__power");
+      expect(JSON.stringify(o.systemPrompt).includes("mcp__computer__power")).toBe(expectLoaded);
+    }
+  });
 });

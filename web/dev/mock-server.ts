@@ -20,6 +20,7 @@ import type {
   AccountState,
   Approval,
   Attachment,
+  ComputerState,
   BotInput,
   BotSummary,
   Connector,
@@ -406,6 +407,29 @@ seedExtraBot("Plant minder", "plant-5", "Remind me to water the plants.", "perso
     log.push({ seq: i + 1, at: new Date(t0 + i * 1500).toISOString(), event: e });
   });
   a.lastSeq = seed.length;
+  {
+    const c = newConv({ title: "Check the router page", updatedAt: iso(-1800_000), context: mockContext(31) });
+    const t1 = Date.now() - 1800_000;
+    // A 1x1 PNG stands in for a screenshot. The shape (an `images` array on the result) is what the UI assumes.
+    const shot = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAHnOcQAAAAABJRU5ErkJggg==";
+    const ev: UiEvent[] = [
+      { kind: "user_message", text: "Open the router admin page in the computer and tell me the uptime.", account: "personal", model: "sonnet" },
+      { kind: "tool_use", toolUseId: "c1", name: "mcp__computer__power", input: { on: true } },
+      { kind: "tool_result", toolUseId: "c1", isError: false, content: "The computer is on.", truncated: false },
+      { kind: "tool_use", toolUseId: "c2", name: "mcp__computer__computer", input: { action: "screenshot" } },
+      { kind: "tool_result", toolUseId: "c2", isError: false, content: "Screenshot taken.", truncated: false, images: [{ mediaType: "image/png", data: shot }] } as never,
+      { kind: "tool_use", toolUseId: "c3", name: "mcp__computer__computer", input: { action: "left_click", coordinate: [640, 52] } },
+      { kind: "tool_result", toolUseId: "c3", isError: false, content: "Clicked.", truncated: false },
+      { kind: "tool_use", toolUseId: "c4", name: "mcp__computer__computer", input: { action: "type", text: "192.168.1.1\n" } },
+      { kind: "tool_result", toolUseId: "c4", isError: false, content: "Typed.", truncated: false },
+      { kind: "tool_use", toolUseId: "c5", name: "mcp__computer__shell", input: { command: "uptime -p" } },
+      { kind: "tool_result", toolUseId: "c5", isError: false, content: "exit 0\nup 3 days, 4 hours", truncated: false },
+      { kind: "assistant_text", messageId: "mc1", text: "The router has been up for **3 days, 4 hours**." },
+      { kind: "turn_result", ok: true, subtype: "success", costUsd: 0.031, durationMs: 21000, numTurns: 4 },
+    ];
+    ev.forEach((e, i) => logs.get(c.id)!.push({ seq: i + 1, at: new Date(t1 + i * 2000).toISOString(), event: e }));
+    c.lastSeq = ev.length;
+  }
   newConv({ title: "VPN rollout notes", updatedAt: iso(-86400_000 * 2), account: "work", model: "opus", cwd: `${HOME}/projects/homelab` });
   newConv({ title: "Old experiment", archived: true, updatedAt: iso(-86400_000 * 9) });
 }
@@ -948,6 +972,158 @@ terminals.start();
 const termSockets = terminalHandlers<{ term?: { id: string } }>(terminals);
 const termOff = () => json({ error: "The terminal is turned off." }, 404);
 
+// Computer (mock): power states move on timers, and the VNC socket is a tiny RFB server that
+// paints a fake desktop, so the noVNC view works with no VM. MOCK_COMPUTER=0 turns it off.
+const computer: ComputerState = {
+  enabled: process.env.MOCK_COMPUTER !== "0",
+  power: "off",
+  hasSavedState: true,
+  memoryMiB: 5120,
+  cpus: 4,
+  width: 1280,
+  height: 800,
+  suspendedServices: [],
+  suspendUnits: ["llama-router.service", "d1.service"],
+  viewers: 0,
+  startedAt: null,
+  lastActiveAt: null,
+  autoOffAt: null,
+  error: null,
+};
+const setComputer = (patch: Partial<ComputerState>) => {
+  Object.assign(computer, patch);
+  broadcast({ type: "computer", state: { ...computer } });
+};
+function computerPower(on: boolean): ComputerState {
+  if (on && computer.power === "off") {
+    setComputer({ power: "starting", suspendedServices: ["llama-router.service", "d1.service"], error: null });
+    setTimeout(() => setComputer({ power: "on", startedAt: iso(), lastActiveAt: iso(), autoOffAt: iso(60 * 60_000) }), 2000);
+  } else if (!on && computer.power === "on") {
+    setComputer({ power: "saving", autoOffAt: null });
+    setTimeout(() => setComputer({ power: "off", hasSavedState: true, suspendedServices: [], startedAt: null, viewers: 0 }), 2000);
+  }
+  return { ...computer };
+}
+
+interface Vnc {
+  stage: number;
+  buf: Buffer;
+  wantUpdate: boolean;
+  timer?: ReturnType<typeof setInterval>;
+}
+const vncSockets = new Set<ServerWebSocket<unknown>>();
+function paintDesktop(w: number, h: number): Buffer {
+  const px = Buffer.alloc(w * h * 4);
+  const put = (x: number, y: number, r: number, g: number, b: number) => {
+    const o = (y * w + x) * 4;
+    px[o] = r; // noVNC asks for R, G, B, X byte order in its own SetPixelFormat
+    px[o + 1] = g;
+    px[o + 2] = b;
+  };
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) put(x, y, 28 + (x * 30) / w, 52 + (y * 40) / h, 92 + (x * 50) / w);
+  const rect = (x0: number, y0: number, x1: number, y1: number, r: number, g: number, b: number) => {
+    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) put(x, y, r, g, b);
+  };
+  rect(0, h - 40, w, h, 36, 38, 44); // panel
+  rect(8, h - 34, 120, h - 6, 70, 96, 160);
+  rect(220, 120, 900, 620, 236, 236, 232); // window
+  rect(220, 120, 900, 156, 60, 64, 72); // title bar
+  rect(240, 180, 880, 200, 200, 204, 210);
+  rect(240, 220, 700, 236, 214, 216, 220);
+  rect(240, 250, 780, 266, 214, 216, 220);
+  return px;
+}
+function vncRects(ws: ServerWebSocket<unknown>, rects: { x: number; y: number; w: number; h: number; px: Buffer }[]) {
+  for (const r of rects) {
+    const head = Buffer.alloc(16);
+    head.writeUInt8(0, 0);
+    head.writeUInt16BE(1, 2);
+    head.writeUInt16BE(r.x, 4);
+    head.writeUInt16BE(r.y, 6);
+    head.writeUInt16BE(r.w, 8);
+    head.writeUInt16BE(r.h, 10);
+    head.writeInt32BE(0, 12); // raw
+    ws.send(Buffer.concat([head, r.px]));
+  }
+}
+function vncStep(ws: ServerWebSocket<unknown>, v: Vnc) {
+  for (;;) {
+    const b = v.buf;
+    const eat = (n: number) => (v.buf = b.subarray(n));
+    if (v.stage === 0) {
+      if (b.length < 12) return;
+      eat(12);
+      ws.send(Buffer.from([1, 1])); // one security type: None
+      v.stage = 1;
+    } else if (v.stage === 1) {
+      if (b.length < 1) return;
+      eat(1);
+      ws.send(Buffer.from([0, 0, 0, 0])); // SecurityResult OK
+      v.stage = 2;
+    } else if (v.stage === 2) {
+      if (b.length < 1) return;
+      eat(1);
+      const name = Buffer.from("mock computer");
+      const init = Buffer.alloc(24 + name.length);
+      init.writeUInt16BE(computer.width, 0);
+      init.writeUInt16BE(computer.height, 2);
+      init.set([32, 24, 0, 1], 4); // bpp, depth, little-endian, true colour (noVNC overrides it)
+      init.writeUInt16BE(255, 8);
+      init.writeUInt16BE(255, 10);
+      init.writeUInt16BE(255, 12);
+      init.set([0, 8, 16], 14); // shifts
+      init.writeUInt32BE(name.length, 20);
+      init.set(name, 24);
+      ws.send(init);
+      v.stage = 3;
+    } else {
+      if (b.length < 1) return;
+      const t = b[0]!;
+      const need =
+        t === 0 ? 20 : t === 2 ? (b.length < 4 ? 4 : 4 + 4 * b.readUInt16BE(2)) : t === 3 ? 10 : t === 4 ? 8 : t === 5 ? 6 : t === 6 ? (b.length < 8 ? 8 : 8 + b.readUInt32BE(4)) : 1;
+      if (b.length < need) return;
+      if (t === 3) {
+        if (b[1] === 0) vncRects(ws, [{ x: 0, y: 0, w: computer.width, h: computer.height, px: desktop }]);
+        else v.wantUpdate = true;
+      }
+      eat(need);
+    }
+  }
+}
+let desktop: Buffer = Buffer.alloc(0);
+function vncOpen(ws: ServerWebSocket<unknown>) {
+  desktop = desktop.length ? desktop : paintDesktop(computer.width, computer.height);
+  const v: Vnc = { stage: 0, buf: Buffer.alloc(0), wantUpdate: false };
+  (ws.data as { vnc: Vnc }).vnc = v;
+  vncSockets.add(ws);
+  setComputer({ viewers: vncSockets.size });
+  ws.send(Buffer.from("RFB 003.008\n"));
+  // A moving bar in the panel, so the view visibly lives.
+  v.timer = setInterval(() => {
+    if (!v.wantUpdate || v.stage < 3) return;
+    v.wantUpdate = false;
+    const w = 160;
+    const h = 20;
+    const px = Buffer.alloc(w * h * 4);
+    const x = Math.floor((Date.now() / 40) % (w - 20));
+    for (let i = 0; i < w * h; i++) {
+      const on = i % w >= x && i % w < x + 20;
+      px.set(on ? [210, 190, 120, 0] : [44, 46, 54, 0], i * 4);
+    }
+    vncRects(ws, [{ x: 1100, y: computer.height - 30, w, h, px }]);
+  }, 100);
+}
+function vncMessage(ws: ServerWebSocket<unknown>, raw: string | Buffer) {
+  const v = (ws.data as { vnc: Vnc }).vnc;
+  v.buf = Buffer.concat([v.buf, Buffer.from(raw as Buffer)]);
+  vncStep(ws, v);
+}
+function vncClose(ws: ServerWebSocket<unknown>) {
+  clearInterval((ws.data as { vnc: Vnc }).vnc.timer);
+  vncSockets.delete(ws);
+  setComputer({ viewers: vncSockets.size });
+}
+
 // ---- files agent mock helpers ----
 // The file browser runs the real Browser class over a temp folder that looks like a home folder,
 // so path checks, uploads, and deletes behave as on the server.
@@ -1458,6 +1634,14 @@ const server = Bun.serve({
       },
       DELETE: (req) => (!authed() ? unauth() : terminals.remove(req.params.id) ? json({ ok: true }) : json({ error: "Not found" }, 404)),
     },
+    "/api/computer": () => (!authed() ? unauth() : !computer.enabled ? json({ error: "The computer is turned off." }, 404) : json(computer)),
+    "/api/computer/power": {
+      POST: async (req) => {
+        if (!authed()) return unauth();
+        if (!computer.enabled) return json({ error: "The computer is turned off." }, 404);
+        return json(computerPower((await body<{ on: boolean }>(req)).on));
+      },
+    },
     "/api/push/key": () => (authed() ? json({ publicKey: process.env.MOCK_VAPID_PUBLIC_KEY ?? null }) : unauth()),
     "/api/push/subscribe": { POST: () => json({ ok: true }) },
     "/api/push/unsubscribe": { POST: () => json({ ok: true }) },
@@ -1468,6 +1652,11 @@ const server = Bun.serve({
     if (url.pathname === "/ws") {
       if (!authed()) return new Response("Unauthorized", { status: 401 });
       return srv.upgrade(req) ? undefined : new Response("Upgrade failed", { status: 400 });
+    }
+    if (url.pathname === "/api/computer/vnc") {
+      if (!authed()) return new Response("Unauthorized", { status: 401 });
+      if (!computer.enabled || computer.power !== "on") return new Response("The computer isn't on.", { status: 409 });
+      return srv.upgrade(req, { data: { vnc: null } } as never) ? undefined : new Response("Upgrade failed", { status: 400 });
     }
     const termId = terminalSocketId(url.pathname);
     if (termId !== null) {
@@ -1489,6 +1678,7 @@ const server = Bun.serve({
   },
   websocket: {
     open(ws) {
+      if ((ws.data as { vnc?: unknown } | undefined)?.vnc === null) return vncOpen(ws);
       if ((ws.data as { term?: unknown } | undefined)?.term) return termSockets.open(ws as never);
       sockets.add(ws);
       sendTo(ws, { type: "ready", serverTime: iso() });
@@ -1497,12 +1687,15 @@ const server = Bun.serve({
       sendTo(ws, { type: "connectors", state: connectorsState() });
       sendTo(ws, { type: "mcp_servers", servers: mcpList });
       if (terminals.enabled) sendTo(ws, { type: "terminals", terminals: terminals.list() });
+      if (computer.enabled) sendTo(ws, { type: "computer", state: { ...computer } });
     },
     message(ws, raw) {
+      if ((ws.data as { vnc?: unknown } | undefined)?.vnc) return vncMessage(ws, raw as Buffer);
       if ((ws.data as { term?: unknown } | undefined)?.term) return termSockets.message(ws as never, raw as string | Buffer);
       onMessage(ws, String(raw));
     },
     close(ws) {
+      if ((ws.data as { vnc?: unknown } | undefined)?.vnc) return vncClose(ws);
       if ((ws.data as { term?: unknown } | undefined)?.term) return termSockets.close(ws as never);
       sockets.delete(ws);
       for (const s of subs.values()) s.delete(ws);

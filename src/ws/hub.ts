@@ -14,7 +14,9 @@ import type { ConnectorManager } from "../connectors/manager.ts";
 import type { McpManager } from "../mcp/manager.ts";
 import type { TerminalManager } from "../terminal/manager.ts";
 import type { TermSocketData } from "../terminal/socket.ts";
-import type { TerminalSession } from "../shared/protocol.ts";
+import type { ComputerManager } from "../computer/manager.ts";
+import type { VncSocketData } from "../computer/socket.ts";
+import type { ComputerState, TerminalSession } from "../shared/protocol.ts";
 import type { AccountState, BotSummary, ClientMessage, ConnectorsState, Conversation, McpServer, ServerMessage, StoredEvent } from "../shared/protocol.ts";
 
 export interface WsData {
@@ -23,6 +25,8 @@ export interface WsData {
   replays: Map<string, number>;
   /** Set on terminal sockets, which the terminal handlers own. */
   term?: TermSocketData;
+  /** Set on computer display sockets, which the VNC handlers own. */
+  vnc?: VncSocketData;
 }
 
 export const MAX_PAYLOAD_BYTES = 256 * 1024;
@@ -80,6 +84,7 @@ export interface HubDeps {
   connectors?: ConnectorManager;
   mcp?: McpManager;
   terminals?: TerminalManager;
+  computer?: ComputerManager;
 }
 
 /** Owns every browser socket. It receives publications from the agent runtime and fans them out. */
@@ -110,6 +115,8 @@ export class Hub implements Publisher {
       if (this.deps.connectors) this.send(ws, { type: "connectors", state: this.deps.connectors.state() });
       if (this.deps.mcp) this.send(ws, { type: "mcp_servers", servers: this.deps.mcp.list() });
       if (this.deps.terminals?.enabled) this.send(ws, { type: "terminals", terminals: this.deps.terminals.list() });
+      // Sent even when the feature is off: `enabled: false` tells the UI to hide it.
+      if (this.deps.computer) this.send(ws, { type: "computer", state: this.deps.computer.state() });
     },
     close: (ws) => {
       this.sockets.delete(ws);
@@ -291,6 +298,10 @@ export class Hub implements Publisher {
 
   terminals(terminals: TerminalSession[]): void {
     this.broadcast({ type: "terminals", terminals });
+  }
+
+  computer(state: ComputerState): void {
+    this.broadcast({ type: "computer", state });
   }
 
   error(message: string, conversationId?: string): void {

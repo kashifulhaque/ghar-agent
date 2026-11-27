@@ -1,0 +1,107 @@
+#cloud-config
+# NoCloud user-data for the computer. provision.sh packs this into the seed.
+hostname: computer
+manage_etc_hosts: true
+timezone: UTC
+package_update: true
+package_upgrade: false
+
+users:
+  - name: agent
+    gecos: Agent
+    shell: /bin/bash
+    lock_passwd: true
+    sudo: ALL=(ALL) NOPASSWD:ALL
+
+packages:
+  - linux-image-amd64        # the cloud kernel has no DRM drivers
+  - qemu-guest-agent
+  - xserver-xorg
+  - lightdm
+  - lxqt
+  - dbus-x11
+  - fonts-noto
+  - chromium
+  - firefox-esr
+  - python3
+  - python3-pip
+  - python3-venv
+  - git
+  - curl
+  - build-essential
+  - xdotool
+  - scrot
+  - x11-xserver-utils
+  - util-linux-extra         # hwclock, which guest-set-time runs after a resume
+
+write_files:
+  - path: /etc/lightdm/lightdm.conf.d/50-computer.conf
+    content: |
+      [Seat:*]
+      autologin-user=agent
+      autologin-user-timeout=0
+      autologin-session=lxqt
+      user-session=lxqt
+      xserver-command=X -s 0 -dpms
+  - path: /etc/X11/xorg.conf.d/10-computer.conf
+    content: |
+      Section "ServerFlags"
+          Option "BlankTime" "0"
+          Option "StandbyTime" "0"
+          Option "SuspendTime" "0"
+          Option "OffTime" "0"
+      EndSection
+      Section "Monitor"
+          Identifier "Virtual-1"
+          Option "PreferredMode" "1280x800"
+      EndSection
+      Section "Device"
+          Identifier "virtio"
+          Driver "modesetting"
+      EndSection
+      Section "Screen"
+          Identifier "screen0"
+          Device "virtio"
+          Monitor "Virtual-1"
+          SubSection "Display"
+              Modes "1280x800"
+          EndSubSection
+      EndSection
+  - path: /etc/xdg/autostart/computer-no-blank.desktop
+    content: |
+      [Desktop Entry]
+      Type=Application
+      Name=No screen blanking
+      Exec=sh -c "xset s off; xset -dpms; xset s noblank"
+  - path: /etc/chromium.d/computer
+    content: |
+      # No keyring prompt on first launch.
+      export CHROMIUM_FLAGS="$CHROMIUM_FLAGS --password-store=basic"
+  - path: /etc/skel/.config/lxqt/lxqt-powermanagement.conf
+    content: |
+      [General]
+      __userfile__=true
+      enableBatteryWatcher=false
+      enableIdlenessWatcher=false
+      enableLidWatcher=false
+  - path: /etc/skel/.config/lxqt/session.conf
+    content: |
+      [General]
+      __userfile__=true
+      leave_confirmation=false
+
+runcmd:
+  - [sh, -c, "echo 'linux-base linux-base/removing-running-kernel boolean false' | debconf-set-selections"]
+  - [sh, -c, "DEBIAN_FRONTEND=noninteractive apt-get purge -y 'linux-image-cloud-amd64' 'linux-image-*-cloud-amd64' light-locker xscreensaver 'xscreensaver-*' gnome-keyring || true"]
+  - [sh, -c, "update-grub || true"]
+  - [systemctl, set-default, graphical.target]
+  - [systemctl, enable, lightdm.service, qemu-guest-agent.service]
+  - [sh, -c, "apt-get clean"]
+  - [touch, /etc/cloud/cloud-init.disabled]
+  - [touch, /var/lib/computer-provisioned]
+
+power_state:
+  mode: poweroff
+  message: Provisioning finished
+  timeout: 30
+  condition: true

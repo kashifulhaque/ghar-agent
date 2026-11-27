@@ -40,6 +40,7 @@ import { useMedia } from "./hooks.ts";
 import { resetOf } from "./Quota.tsx";
 import { effortLabel } from "../lib/timeline.ts";
 import { terminalView } from "../lib/terminal.ts";
+import { computerView } from "../lib/computer.ts";
 import { shortPath, tildePath } from "../lib/folders.ts";
 import { connectedConnectors, hasCustomTools, loadedConnectorIds, loadedServerIds, toggled, usableServers } from "../lib/tools.ts";
 
@@ -591,7 +592,7 @@ export function Header({ conv }: { conv: Conversation | null }) {
         <button type="button" class="iconbtn narrow-only" aria-label="Conversations and bots" onClick={() => (sidebarOpen.value = true)}>
           <Icon name="menu" size={22} />
         </button>
-        {!conv && !pageBot && (connectorsView.value || mcpView.value || filesView.value || terminalView.value) && (
+        {!conv && !pageBot && (connectorsView.value || mcpView.value || filesView.value || terminalView.value || computerView.value) && (
           <button type="button" class="head-back narrow-only" onClick={closeView} aria-label="Back to the homepage">
             <Icon name="left" size={16} />
             <span class="mono">Home</span>
@@ -605,7 +606,7 @@ export function Header({ conv }: { conv: Conversation | null }) {
           </button>
         )}
         <h1 class="head-title" title={conv?.title}>
-          {conv ? (conv.kind === "bot" ? "Thread" : conv.title || "Untitled") : pageBot ? "Bots" : connectorsView.value ? "Connectors" : mcpView.value ? "MCP servers" : filesView.value ? "Files" : terminalView.value ? "Terminal" : "Claude bot"}
+          {conv ? (conv.kind === "bot" ? "Thread" : conv.title || "Untitled") : pageBot ? "Bots" : connectorsView.value ? "Connectors" : mcpView.value ? "MCP servers" : filesView.value ? "Files" : terminalView.value ? "Terminal" : computerView.value ? "Computer" : "Claude bot"}
         </h1>
         <button type="button" class="iconbtn narrow-only" aria-label="New conversation" onClick={() => void newConversation()}>
           <Icon name="plus" size={22} />
@@ -629,7 +630,7 @@ export function Header({ conv }: { conv: Conversation | null }) {
             )}
           </>
         )}
-        {!conv && !pageBot && !connectorsView.value && !mcpView.value && !terminalView.value && <FolderChip conv={null} />}
+        {!conv && !pageBot && !connectorsView.value && !mcpView.value && !terminalView.value && !computerView.value && <FolderChip conv={null} />}
         <span class={`conn mono ${cs}`} role="status">
           <span class="dot" aria-hidden="true" />
           <span class="conn-t">{cs === "open" ? "Live" : cs === "connecting" ? "Connecting" : "Offline"}</span>

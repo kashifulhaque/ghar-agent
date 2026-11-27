@@ -52,6 +52,21 @@ export interface Config {
   terminal: { enabled: boolean; maxSessions: number; idleMs: number };
   /** Exa web search. Null when EXA_API_KEY is unset or EXA_ENABLED=0. */
   exa: { apiKey: string } | null;
+  /** The on-demand desktop VM. Opt-in with COMPUTER_ENABLED=1; see docs/COMPUTER.md. */
+  computer: ComputerConfig;
+}
+
+export interface ComputerConfig {
+  /** The flag. The feature is also off while `disk.qcow2` is missing. */
+  enabled: boolean;
+  dir: string;
+  unit: string;
+  memoryMiB: number;
+  cpus: number;
+  /** User units to stop while the computer is on. */
+  suspendUnits: string[];
+  /** Minutes without activity before auto-off. 0 turns it off. */
+  idleMinutes: number;
 }
 
 type Env = Record<string, string | undefined>;
@@ -69,6 +84,17 @@ function intFrom(env: Env, key: string, fallback: number): number {
   const value = Number(raw);
   if (!Number.isFinite(value) || value <= 0) {
     throw new Error(`${key} must be a positive number, but it is "${raw}".`);
+  }
+  return value;
+}
+
+/** COMPUTER_IDLE_MINUTES: a non-negative number; 0 turns auto-off off. */
+function idleMinutesFrom(env: Env): number {
+  const raw = env.COMPUTER_IDLE_MINUTES;
+  if (raw === undefined || raw === "") return 60;
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value < 0) {
+    throw new Error(`COMPUTER_IDLE_MINUTES must be zero or a positive number, but it is "${raw}".`);
   }
   return value;
 }
@@ -185,6 +211,18 @@ export function loadConfig(env: Env = process.env): Config {
       enabled: env.TERMINAL_ENABLED !== "0",
       maxSessions: Math.floor(intFrom(env, "TERMINAL_MAX_SESSIONS", 8)),
       idleMs: intFrom(env, "TERMINAL_IDLE_HOURS", 24) * 3600_000,
+    },
+    computer: {
+      enabled: env.COMPUTER_ENABLED === "1",
+      dir: env.COMPUTER_DIR?.trim() || join(home, ".local", "share", "claude-bot-computer"),
+      unit: env.COMPUTER_UNIT?.trim() || "claude-computer.service",
+      memoryMiB: Math.floor(intFrom(env, "COMPUTER_MEMORY_MIB", 5120)),
+      cpus: Math.floor(intFrom(env, "COMPUTER_CPUS", 4)),
+      suspendUnits: (env.COMPUTER_SUSPEND_UNITS ?? "llama-router.service,d1.service")
+        .split(",")
+        .map((u) => u.trim())
+        .filter(Boolean),
+      idleMinutes: idleMinutesFrom(env),
     },
     exa: env.EXA_ENABLED !== "0" && env.EXA_API_KEY?.trim() ? { apiKey: env.EXA_API_KEY.trim() } : null,
   };

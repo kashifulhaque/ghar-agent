@@ -12,6 +12,7 @@
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "0.3.332",
     "@modelcontextprotocol/sdk": "1.32.2",
+    "@novnc/novnc": "1.7.0",
     "@preact/signals": "^2.11.4",
     "@shikijs/langs": "^4.6.0",
     "@shikijs/themes": "^4.6.0",

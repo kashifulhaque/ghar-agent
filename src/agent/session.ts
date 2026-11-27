@@ -24,6 +24,8 @@ import { type AccountManager, buildEnv, copyTranscript, deleteTranscripts, turnC
 import { APP_COMMANDS, toClaudeCommands } from "./commands.ts";
 import { truncateInput } from "./limits.ts";
 import { EFFORT_ORDER, FALLBACK_MODELS, buildModelOptions, clampEffort, findModel } from "./models.ts";
+import type { ComputerManager } from "../computer/manager.ts";
+import { computerOptions } from "../computer/tools.ts";
 import { type FetchFn, exaOptions } from "../tools/exa.ts";
 import { PermissionBroker } from "./permissions.ts";
 import { AGENTS, ALLOWED_TOOLS, SYSTEM_PROMPT_APPEND, buildDisallowedTools } from "./prompts.ts";
@@ -192,6 +194,8 @@ export class SessionManager {
   connectorRuntime: ConnectorRuntime | null = null;
   /** Set at startup by the MCP manager. */
   mcpRuntime: McpRuntime | null = null;
+  /** Set at startup. Its tools load only while the computer is enabled. */
+  computer: ComputerManager | null = null;
   /** Replaces fetch for the Exa tools in tests. */
   exaFetch: FetchFn | undefined;
 
@@ -764,12 +768,23 @@ export class SessionManager {
     const botMcp = conv.kind === "chat" ? null : (this.store.getBot(conv.botId ?? "")?.mcpServers ?? []);
     const mcp = this.mcpRuntime?.optionsFor(conv, botMcp) ?? null;
     const exa = exaOptions(this.cfg.exa, this.exaFetch);
+    const computer = computerOptions(
+      this.computer
+        ? { manager: this.computer, broker: this.broker, conversationId: conv.id, suspendUnits: this.cfg.computer.suspendUnits }
+        : null,
+    );
     const bot =
-      botOptions || conn || mcp || exa
+      botOptions || conn || mcp || exa || computer
         ? {
-            append: [botOptions?.append, conn?.append, mcp?.append, exa?.append].filter(Boolean).join("\n\n"),
-            mcpServers: { ...botOptions?.mcpServers, ...conn?.mcpServers, ...mcp?.mcpServers, ...exa?.mcpServers },
-            allowedTools: [...(botOptions?.allowedTools ?? []), ...(conn?.allowedTools ?? []), ...(mcp?.allowedTools ?? []), ...(exa?.allowedTools ?? [])],
+            append: [botOptions?.append, conn?.append, mcp?.append, exa?.append, computer?.append].filter(Boolean).join("\n\n"),
+            mcpServers: { ...botOptions?.mcpServers, ...conn?.mcpServers, ...mcp?.mcpServers, ...exa?.mcpServers, ...computer?.mcpServers },
+            allowedTools: [
+              ...(botOptions?.allowedTools ?? []),
+              ...(conn?.allowedTools ?? []),
+              ...(mcp?.allowedTools ?? []),
+              ...(exa?.allowedTools ?? []),
+              ...(computer?.allowedTools ?? []),
+            ],
           }
         : null;
     const standing = this.workspaceInstructions(conv.cwd);
@@ -1052,7 +1067,11 @@ export class SessionManager {
     if (!Array.isArray(content)) return;
     for (const block of content) {
       if (typeof block !== "object" || block === null || block.type !== "tool_result") continue;
-      const { text, truncated } = truncate(stringifyToolResult(block.content));
+      // The event schema carries text only, so each image the tool returned (a screenshot, say) is
+      // saved as an upload and referenced by a markdown image line the UI turns into an <img>.
+      const { refs, rest } = this.saveToolImages(live.id, block.content);
+      const { text: body, truncated } = truncate(stringifyToolResult(rest));
+      const text = refs.length > 0 ? `${body}${body ? "\n\n" : ""}${refs.join("\n")}` : body;
       this.emit(live.id, {
         kind: "tool_result",
         toolUseId: block.tool_use_id,
@@ -1061,6 +1080,30 @@ export class SessionManager {
         truncated,
       });
     }
+  }
+
+  /**
+   * Saves the image blocks of a tool result. Returns one markdown image line for each saved image and
+   * the content without them. An image that can't be saved stays in `rest`, where it reads as "[image content]".
+   */
+  private saveToolImages(conversationId: string, content: unknown): { refs: string[]; rest: unknown } {
+    if (!Array.isArray(content)) return { refs: [], rest: content };
+    const refs: string[] = [];
+    const rest: unknown[] = [];
+    for (const part of content) {
+      const p = (part && typeof part === "object" ? part : {}) as { type?: unknown; source?: { type?: unknown; data?: unknown } };
+      if (p.type === "image" && p.source?.type === "base64" && typeof p.source.data === "string") {
+        try {
+          const saved = this.uploads.saveGenerated(conversationId, `tool-image-${refs.length + 1}.png`, Buffer.from(p.source.data, "base64"));
+          refs.push(`![Image](/api/uploads/${saved.id})`);
+          continue;
+        } catch (err) {
+          logError("Couldn't save a tool result image", err);
+        }
+      }
+      rest.push(part);
+    }
+    return { refs, rest };
   }
 
   private onRateLimit(live: Live, info: unknown): void {

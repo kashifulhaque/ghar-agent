@@ -370,6 +370,31 @@ export type TerminalServerFrame =
   | { type: "exit"; code: number | null }
   | { type: "pong" };
 
+// ---- Computer: an on-demand Debian desktop VM the agent and the owner share. ----
+// See docs/COMPUTER.md for the runtime contract.
+
+export type ComputerPower = "off" | "starting" | "on" | "saving" | "error";
+
+export interface ComputerState {
+  enabled: boolean; // COMPUTER_ENABLED=1 and the image and disk exist
+  power: ComputerPower;
+  hasSavedState: boolean; // the disk holds a saved RAM snapshot; power on resumes it
+  memoryMiB: number;
+  cpus: number;
+  width: number; // guest screen size in pixels
+  height: number;
+  // Host services stopped to free RAM and VRAM while the computer is on.
+  // Power off starts again the ones that were running before.
+  suspendedServices: string[];
+  // The units power on stops if they're running (COMPUTER_SUSPEND_UNITS), shown before power on.
+  suspendUnits: string[];
+  viewers: number; // open VNC sockets
+  startedAt: string | null;
+  lastActiveAt: string | null; // last agent tool call or viewer input
+  autoOffAt: string | null; // when idle auto-off saves and stops it; null when off or disabled
+  error: string | null; // last failure, cleared on the next successful power change
+}
+
 export interface StoredEvent {
   seq: number;
   at: string; // ISO 8601
@@ -417,6 +442,7 @@ export type ServerMessage =
   | { type: "connectors"; state: ConnectorsState } // after any connect, disconnect, or setting change
   | { type: "mcp_servers"; servers: McpServer[] } // the whole list, after any change or check
   | { type: "terminals"; terminals: TerminalSession[] } // the whole list, after open, exit, close, or title change
+  | { type: "computer"; state: ComputerState } // after any power, viewer, or activity change
   | { type: "error"; message: string; conversationId?: string }
   | { type: "pong"; t: number };
 
@@ -506,6 +532,11 @@ export type ServerMessage =
 // PATCH  /api/terminals/:id              body: { title } -> TerminalSession
 // DELETE /api/terminals/:id              -> { ok: true } (kills the shell and drops the scrollback)
 // GET    /api/terminals/:id/socket       WebSocket upgrade; see TerminalClientFrame
+// GET    /api/computer                   -> ComputerState
+// POST   /api/computer/power             body: { on: boolean } -> ComputerState (returns at once with
+//                                         "starting" or "saving"; progress arrives as "computer" messages)
+// GET    /api/computer/vnc               WebSocket upgrade; binary RFB frames passed through to the guest
+//                                         display (noVNC speaks RFB directly). Refused with 409 unless power is "on".
 // GET    /api/push/key                   -> { publicKey: string | null } (VAPID; null if push is off)
 // POST   /api/push/subscribe             body: PushSubscriptionJSON -> { ok: true }
 // POST   /api/push/unsubscribe           body: { endpoint } -> { ok: true }

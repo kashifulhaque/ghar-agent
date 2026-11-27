@@ -7,6 +7,8 @@ import { FilesPage } from "./Files.tsx";
 import { HomePage } from "./Home.tsx";
 import { TerminalPage } from "./Terminal.tsx";
 import { terminalView } from "../lib/terminal.ts";
+import { computerView } from "../lib/computer.ts";
+import { ComputerPage } from "./Computer.tsx";
 import { ContextSheet } from "./ContextSheet.tsx";
 import { ApprovalPanel } from "./Approval.tsx";
 import { FolderSheet } from "./FolderSheet.tsx";
@@ -29,6 +31,7 @@ export function Shell() {
   const pageMcp = !conv && !pageBot && !pageConnectors && mcpView.value;
   const pageFiles = !conv && !pageBot && !pageConnectors && !pageMcp && filesView.value;
   const pageTerminal = !conv && !pageBot && !pageConnectors && !pageMcp && !pageFiles && terminalView.value;
+  const pageComputer = !conv && !pageBot && !pageConnectors && !pageMcp && !pageFiles && !pageTerminal && computerView.value;
   const t = toast.value;
 
   return (
@@ -73,10 +76,12 @@ export function Shell() {
           <FilesPage />
         ) : pageTerminal ? (
           <TerminalPage />
+        ) : pageComputer ? (
+          <ComputerPage />
         ) : (
           <HomePage />
         )}
-        {!pageBot && !pageConnectors && !pageMcp && !pageFiles && !pageTerminal && <Composer conv={conv} />}
+        {!pageBot && !pageConnectors && !pageMcp && !pageFiles && !pageTerminal && !pageComputer && <Composer conv={conv} />}
         {dragging.value && (
           <div class="dropzone" aria-hidden="true">
             <Icon name="paperclip" size={22} />

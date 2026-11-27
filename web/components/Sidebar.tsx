@@ -11,6 +11,7 @@ import {
   filesView,
   mcpView,
   nav,
+  openComputer,
   openFiles,
   openHome,
   newConversation,
@@ -20,6 +21,8 @@ import {
   selectConversation,
   showArchived,
 } from "../lib/store.ts";
+import { computerState, computerView, isTransition, POWER_LABEL } from "../lib/computer.ts";
+import { terminalView } from "../lib/terminal.ts";
 import { BotList } from "./Bots.tsx";
 import { Icon } from "./Icon.tsx";
 
@@ -27,7 +30,7 @@ import { Icon } from "./Icon.tsx";
 export function ConversationList() {
   const tab = nav.value;
   const needBots = Object.values(pending.value).some((a) => conversations.value.find((c) => c.id === a.conversationId)?.kind !== "chat");
-  const atHome = !activeId.value && !activeBotId.value && !connectorsView.value && !mcpView.value && !filesView.value;
+  const atHome = !activeId.value && !activeBotId.value && !connectorsView.value && !mcpView.value && !filesView.value && !terminalView.value && !computerView.value;
   return (
     <div class="clist">
       <div class="side-links">
@@ -37,6 +40,14 @@ export function ConversationList() {
         <button type="button" class={`side-link${filesView.value ? " on" : ""}`} aria-current={filesView.value ? "page" : undefined} onClick={() => openFiles()}>
           <Icon name="folder" size={16} /> Files
         </button>
+        {computerState.value?.enabled && (
+          <button type="button" class={`side-link${computerView.value ? " on" : ""}`} aria-current={computerView.value ? "page" : undefined} onClick={() => openComputer()}>
+            <Icon name="monitor" size={16} /> Computer
+            {computerState.value.power !== "off" && (
+              <span class={`side-dot ${computerState.value.power}`} role="img" aria-label={`Computer ${POWER_LABEL[computerState.value.power].toLowerCase()}`} title={`Computer ${POWER_LABEL[computerState.value.power].toLowerCase()}`} data-busy={isTransition(computerState.value.power) || undefined} />
+            )}
+          </button>
+        )}
       </div>
       <div class="seg nav-tabs" role="tablist" aria-label="Sections">
         <button type="button" role="tab" aria-selected={tab === "chats"} class={tab === "chats" ? "on" : ""} onClick={() => (nav.value = "chats")}>

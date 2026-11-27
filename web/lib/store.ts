@@ -24,8 +24,9 @@ import type {
 } from "../../src/shared/protocol.ts";
 import { api, setUnauthorizedHandler } from "./api.ts";
 import { ApiError } from "./api.ts";
-import type { TerminalSession } from "../../src/shared/protocol.ts";
+import type { ComputerState, TerminalSession } from "../../src/shared/protocol.ts";
 import { activeTerminalId, pickTerminal, terminalEnabled, terminalList, terminalView } from "./terminal.ts";
+import { computerBusy, computerState, computerView } from "./computer.ts";
 import { connState, hooks, send, startConnection, stopConnection } from "./ws.ts";
 
 export type View = "loading" | "signin" | "enroll" | "app";
@@ -299,6 +300,9 @@ function handleMessage(m: ServerMessage) {
     case "terminals":
       setTerminals(m.terminals);
       break;
+    case "computer":
+      computerState.value = m.state;
+      break;
     case "error":
       showToast(m.message, "error");
       break;
@@ -340,6 +344,7 @@ export async function refreshAll() {
     bots.value = botList;
     if (conns) connectorsState.value = conns;
     await refreshTerminals();
+    await refreshComputer();
     await api<McpServer[]>("GET", "/api/mcp-servers")
       .then((list) => (mcpServers.value = list))
       .catch(() => null);
@@ -366,6 +371,7 @@ export function selectConversation(id: string | null, opts?: { replace?: boolean
   connectorsView.value = false;
   mcpView.value = false;
   filesView.value = false;
+  computerView.value = false;
   if (prev === id) {
     sidebarOpen.value = false;
     return;
@@ -398,6 +404,7 @@ export function openHome() {
   mcpView.value = false;
   filesView.value = false;
   terminalView.value = false;
+  computerView.value = false;
   const url = new URL(location.href);
   url.searchParams.delete("view");
   url.searchParams.delete("t");
@@ -416,6 +423,7 @@ export function openFiles(path?: string | null, opts?: { replace?: boolean }) {
   activeBotId.value = null;
   connectorsView.value = false;
   mcpView.value = false;
+  computerView.value = false;
   filesView.value = true;
   if (path !== undefined) filesPath.value = path;
   sidebarOpen.value = false;
@@ -710,6 +718,7 @@ export function openConnectors(opts?: { replace?: boolean }) {
   connectorsView.value = true;
   mcpView.value = false;
   filesView.value = false;
+  computerView.value = false;
   sidebarOpen.value = false;
   const url = new URL(location.href);
   url.searchParams.delete("c");
@@ -810,6 +819,7 @@ export function openMcp(opts?: { replace?: boolean }) {
   activeBotId.value = null;
   connectorsView.value = false;
   filesView.value = false;
+  computerView.value = false;
   mcpView.value = true;
   sidebarOpen.value = false;
   const url = new URL(location.href);
@@ -861,6 +871,10 @@ export async function enterApp() {
   startConnection();
   await refreshAll();
   const params = new URL(location.href).searchParams;
+  if (params.get("view") === "computer" && computerState.value?.enabled) {
+    openComputer({ replace: true });
+    return;
+  }
   if (params.get("view") === "terminal" && terminalEnabled.value) {
     openTerminal(params.get("t"), { replace: true });
     return;
@@ -991,4 +1005,66 @@ window.addEventListener("popstate", () => {
   const on = params.get("view") === "terminal" && !params.get("c") && !params.get("b") && terminalEnabled.value;
   terminalView.value = on;
   if (on) activeTerminalId.value = pickTerminal(terminalList.value, params.get("t"));
+});
+
+// ---------------------------------------------------------------------------
+// Computer
+
+/** Loads the computer's state. A 404 means the server doesn't have the feature. */
+export async function refreshComputer(): Promise<ComputerState | null> {
+  try {
+    const s = await api<ComputerState>("GET", "/api/computer");
+    computerState.value = s;
+    return s;
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 404) computerState.value = null;
+    return computerState.value;
+  }
+}
+
+/** Turns the computer on or off. The answer says "starting" or "saving"; progress arrives over the socket. */
+export async function setComputerPower(on: boolean): Promise<void> {
+  if (computerBusy.value) return;
+  computerBusy.value = true;
+  try {
+    computerState.value = await api<ComputerState>("POST", "/api/computer/power", { on });
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : "Couldn't change the computer's power.", "error");
+    await refreshComputer();
+  } finally {
+    computerBusy.value = false;
+  }
+}
+
+/** Opens the Computer page. */
+export function openComputer(opts?: { replace?: boolean }) {
+  const prev = activeId.value;
+  if (prev) send({ type: "unsubscribe", conversationId: prev });
+  activeId.value = null;
+  activeBotId.value = null;
+  connectorsView.value = false;
+  mcpView.value = false;
+  filesView.value = false;
+  terminalView.value = false;
+  computerView.value = true;
+  sidebarOpen.value = false;
+  const url = new URL(location.href);
+  url.searchParams.delete("c");
+  url.searchParams.delete("b");
+  url.searchParams.delete("t");
+  url.searchParams.set("view", "computer");
+  if (opts?.replace) history.replaceState(null, "", url);
+  else history.pushState(null, "", url);
+  void refreshComputer();
+}
+
+// Any other page closes the Computer page.
+effect(() => {
+  if (activeId.value || activeBotId.value || connectorsView.value || mcpView.value || filesView.value || terminalView.value) computerView.value = false;
+});
+
+window.addEventListener("popstate", () => {
+  if (view.value !== "app") return;
+  const params = new URL(location.href).searchParams;
+  computerView.value = params.get("view") === "computer" && !params.get("c") && !params.get("b") && computerState.value?.enabled === true;
 });

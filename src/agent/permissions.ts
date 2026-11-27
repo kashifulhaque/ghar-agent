@@ -1,4 +1,5 @@
 import type { CanUseTool, PermissionResult } from "@anthropic-ai/claude-agent-sdk";
+import { computerAutoAllow, computerTitle } from "../computer/approval.ts";
 import type { Store } from "../db/store.ts";
 import { INPUT_STRING_LIMIT, truncateInput } from "./limits.ts";
 import type { Approval, ConversationState, UiEvent } from "../shared/protocol.ts";
@@ -45,6 +46,8 @@ export function approvalTitle(tool: string, input: Record<string, unknown>): str
   if (tool === "mcp__bot__schedule_routine" && typeof input.name === "string") return `New routine: ${input.name} (${String(input.when ?? "")})`;
   if (tool === "ExitPlanMode") return "Approve the plan and start working";
   if (tool.startsWith("mcp__")) {
+    const computer = computerTitle(tool, input);
+    if (computer) return computer;
     const custom = toolTitleResolver?.(tool, input) ?? mcpTitleResolver?.(tool, input);
     if (custom) return custom;
     return tool.split("__").slice(1).join(": ");
@@ -104,11 +107,18 @@ export class PermissionBroker {
 
   /** Returns the canUseTool callback for one conversation. */
   canUseTool(conversationId: string): CanUseTool {
-    return (toolName, input, options) =>
-      this.request(conversationId, toolName, input, {
+    return (toolName, input, options) => {
+      // Harmless computer calls skip the card. `request` itself doesn't do this, because the
+      // `power` handler calls it to ask for real.
+      if (computerAutoAllow(toolName, input)) {
+        this.store.audit(conversationId, toolName, input, "allowed:auto");
+        return Promise.resolve({ behavior: "allow", updatedInput: input });
+      }
+      return this.request(conversationId, toolName, input, {
         signal: options.signal,
         toolUseId: options.toolUseID,
       });
+    };
   }
 
   request(

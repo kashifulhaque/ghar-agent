@@ -343,3 +343,63 @@ report.
 - `deploy/`: systemd unit, Caddy Quadlet and Caddyfile, deploy and TLS scripts.
 - `scripts/enroll-passkey.ts`: enrollment links.
 - `spikes/`: the Milestone 0 runner and the live end-to-end check.
+
+## Computer
+
+The computer is an on-demand Debian 13 desktop that runs as a KVM guest in a
+rootless Podman container on `bazzite`. For the design, see
+[docs/COMPUTER.md](docs/COMPUTER.md). The runtime files are in
+`deploy/computer/`.
+
+### Install the runtime
+
+1. Copy `deploy/computer/` to `~/claude-bot/deploy/computer` on `bazzite`.
+   `deploy/deploy.sh` does this when it syncs the repository.
+2. On `bazzite`, run the install script:
+
+   ```bash
+   ~/claude-bot/deploy/computer/install.sh
+   ```
+
+   The script builds `localhost/claude-computer:latest`, installs the Quadlet
+   `claude-computer.container`, and reloads systemd. You can run it again at
+   any time.
+
+### Create the disk
+
+Run the provision script once:
+
+```bash
+~/claude-bot/deploy/computer/provision.sh
+```
+
+The script downloads the Debian 13 `genericcloud` image, verifies its SHA512
+checksum, creates a 40 GiB sparse `disk.qcow2` in
+`~/.local/share/claude-bot-computer`, and boots the guest once with a
+cloud-init seed. The first boot installs the desktop and takes 10 to 30
+minutes. The script shuts the guest down when cloud-init finishes.
+
+The script refuses to replace an existing disk. To start over, pass `--force`.
+The server needs RAM for the guest, so stop `llama-router.service` and
+`d1.service` first if they're running.
+
+### Rebuild after a change
+
+- To change the Containerfile or `run.sh`, run `install.sh`, and then restart
+  the computer.
+- To change the guest's packages or desktop settings, edit `user-data` and run
+  `provision.sh --force`. This discards the disk and the saved state.
+- To change the memory size or CPU count, set `COMPUTER_MEMORY_MIB` or
+  `COMPUTER_CPUS` in `~/.config/claude-bot/env`. The bot deletes the saved
+  state and boots cold on the next power on.
+
+### Debug on the host
+
+`deploy/computer/guestctl.py` talks to the sockets in
+`~/.local/share/claude-bot-computer/run/`:
+
+```bash
+python3 guestctl.py ping
+python3 guestctl.py exec --user agent 'DISPLAY=:0 xdotool getdisplaygeometry'
+python3 guestctl.py qmp query-status
+```

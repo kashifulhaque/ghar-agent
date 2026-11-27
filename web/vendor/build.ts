@@ -1,4 +1,4 @@
-// Builds the heavy, lazily loaded libraries (Shiki, KaTeX, Mermaid) into web/public/vendor/.
+// Builds the heavy, lazily loaded libraries (Shiki, KaTeX, Mermaid, xterm, noVNC) into web/public/vendor/.
 //
 //   bun web/vendor/build.ts
 //
@@ -11,7 +11,7 @@ import { join } from "node:path";
 const out = join(import.meta.dir, "..", "public", "vendor");
 await rm(out, { recursive: true, force: true });
 const res = await Bun.build({
-  entrypoints: ["shiki.ts", "katex.ts", "mermaid.ts", "xterm.ts"].map((f) => join(import.meta.dir, f)),
+  entrypoints: ["shiki.ts", "katex.ts", "mermaid.ts", "xterm.ts", "novnc.ts"].map((f) => join(import.meta.dir, f)),
   outdir: out,
   target: "browser",
   splitting: true,

@@ -5463,3 +5463,352 @@ a.btn {
   letter-spacing: 0;
   color: var(--ink2);
 }
+
+/* --------------------------------------------------------------- computer */
+
+.cmp-page {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+.cmp-inner {
+  max-width: 1180px;
+  margin: 0 auto;
+  padding: 16px var(--gutter) calc(24px + env(safe-area-inset-bottom));
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.cmp-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.cmp-head-main {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.cmp-status {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+}
+
+.cmp-power {
+  font-family: var(--serif);
+  font-size: 24px;
+  font-weight: 350;
+  letter-spacing: -0.01em;
+  line-height: 1.1;
+}
+
+.cmp-status .stat .dot {
+  width: 9px;
+  height: 9px;
+}
+
+.cmp-meta {
+  font-size: 12px;
+  color: var(--ink2);
+}
+
+.cmp-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.cmp-facts {
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 28px;
+}
+
+.cmp-facts:empty {
+  display: none;
+}
+
+.cmp-facts dt {
+  margin-bottom: 2px;
+}
+
+.cmp-facts dd {
+  margin: 0;
+  font-size: 13px;
+}
+
+.cmp-svc {
+  border-top: 1px solid var(--hairline);
+  border-bottom: 1px solid var(--hairline);
+  padding: 2px 0;
+}
+
+.cmp-svc summary {
+  min-height: 40px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--ink2);
+  cursor: pointer;
+}
+
+.cmp-svc-list {
+  margin: 0 0 6px;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12.5px;
+}
+
+.cmp-svc-list li {
+  padding: 2px 8px;
+  border: 1px solid var(--hairline);
+  border-radius: 4px;
+  background: var(--subtle);
+}
+
+.cmp-note {
+  margin: 0 0 8px;
+  font-size: 13px;
+}
+
+.cmp-off,
+.cmp-progress,
+.cmp-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 28px 0;
+  color: var(--ink2);
+}
+
+.cmp-off p,
+.cmp-progress p,
+.cmp-empty p {
+  margin: 0;
+}
+
+.cmp-progress p:first-of-type {
+  color: var(--ink);
+  font-size: 15px;
+}
+
+.cmp-empty {
+  padding-top: 7vh;
+}
+
+.cmp-bar-anim {
+  position: relative;
+  align-self: stretch;
+  height: 2px;
+  overflow: hidden;
+  background: var(--hairline);
+}
+
+.cmp-bar-anim::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 30%;
+  background: var(--ink2);
+  animation: sweep 1.6s var(--ease) infinite;
+}
+
+.cmp-view {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  background: var(--paper);
+}
+
+.cmp-screen-wrap {
+  position: relative;
+  width: 100%;
+  max-height: calc(100dvh - 260px);
+  min-height: 160px;
+  margin: 0 auto;
+  background: #000;
+  border: 1px solid var(--hairline);
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.cmp-screen {
+  position: absolute;
+  inset: 0;
+}
+
+.cmp-screen canvas {
+  outline: none;
+}
+
+.cmp-link,
+.cmp-viewonly {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  margin: 0;
+  padding: 2px 8px;
+  font-size: 10.5px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  border-radius: 4px;
+  pointer-events: none;
+}
+
+.cmp-link {
+  color: var(--ochre-ink);
+  background: var(--ochre-soft);
+}
+
+.cmp-viewonly {
+  color: var(--ink2);
+  background: color-mix(in srgb, var(--paper) 80%, transparent);
+  opacity: 0;
+  transition: opacity 200ms var(--ease);
+}
+
+.cmp-screen-wrap:hover .cmp-viewonly {
+  opacity: 1;
+}
+
+.cmp-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.cmp-mode {
+  width: auto;
+  flex: none;
+}
+
+.cmp-mode button {
+  padding: 0 14px;
+  white-space: nowrap;
+}
+
+.cmp-spacer {
+  flex: 1;
+}
+
+.cmp-keys {
+  padding-left: 0;
+  padding-right: 0;
+  border-top: 0;
+}
+
+/* The soft keyboard's text target: on the page, but out of sight. */
+.cmp-kbd {
+  position: fixed;
+  left: 0;
+  bottom: 0;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  font-size: 16px;
+  pointer-events: none;
+}
+
+/* Full screen, real or the fixed-position fallback for iPhone Safari. */
+.cmp-view.expanded {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  padding: env(safe-area-inset-top) 8px calc(8px + env(safe-area-inset-bottom));
+}
+
+.cmp-view.expanded .cmp-screen-wrap {
+  flex: 1;
+  min-height: 0;
+  max-height: none;
+  aspect-ratio: auto !important;
+  border-radius: 0;
+  border-width: 0;
+}
+
+.cmp-view:fullscreen {
+  padding: 8px;
+}
+
+.cmp-view:-webkit-full-screen {
+  padding: 8px;
+}
+
+/* Sidebar and homepage: a small dot while the computer runs. */
+.side-dot {
+  width: 8px;
+  height: 8px;
+  margin-left: auto;
+  border-radius: 50%;
+  background: var(--plum);
+  flex: none;
+}
+
+.btn .side-dot {
+  margin-left: 2px;
+}
+
+.side-dot.starting,
+.side-dot.saving {
+  background: var(--ochre);
+  animation: pulse 1.4s ease-in-out infinite;
+}
+
+.side-dot.error {
+  background: var(--error);
+}
+
+/* Computer tool cards */
+.cmp-open {
+  margin: 0 0 8px;
+}
+
+.cmp-shot {
+  margin: 0 0 8px;
+}
+
+.cmp-shot img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border: 1px solid var(--hairline);
+  border-radius: 4px;
+  background: #000;
+}
+
+@media (max-width: 700px) {
+  .cmp-inner {
+    padding-top: 10px;
+    gap: 8px;
+  }
+  .cmp-power {
+    font-size: 21px;
+  }
+  .cmp-head {
+    align-items: center;
+  }
+  .cmp-screen-wrap {
+    max-height: none;
+  }
+}
