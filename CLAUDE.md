@@ -113,8 +113,10 @@ for the design, decisions, and spike results.
   chat loads; changing them closes the idle query.
 - `POST /api/accounts/refresh` reads quota through the SDK's experimental
   `usage_EXPERIMENTAL_...` call on an idle or short-lived query, with no
-  prompt. Check with `bun spikes/usage.ts personal` on `bazzite`.
-- Not verified live: all of the above on `bazzite` and the iPhone.
+  prompt. `bun spikes/usage.ts personal` passed on `bazzite` (1.3 s).
+- Deployed 2026-11-27; backup `data/bot.sqlite.bak-2026-11-27-pre-home`.
+- Not verified live: the homepage, files, marketplace installs, OAuth MCP
+  sign-in, deletion, and per-chat tools in the real UI, and the iPhone.
 
 ## Gotchas found the hard way
 
