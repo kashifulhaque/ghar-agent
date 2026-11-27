@@ -1,8 +1,10 @@
 import { addFiles, dragging } from "../lib/composer.ts";
-import { activeBot, activeBotId, activeConv, connectorsView, contextOpen, folderOpen, lightbox, pendingCwd, setConversationCwd, mcpView, settingsOpen, sidebarOpen, toast } from "../lib/store.ts";
+import { activeBot, activeBotId, activeConv, connectorsView, filesView, contextOpen, folderOpen, lightbox, pendingCwd, setConversationCwd, mcpView, settingsOpen, sidebarOpen, toast } from "../lib/store.ts";
 import { BotFormSheet, BotPage, botForm } from "./Bots.tsx";
 import { ConnectorsPage } from "./Connectors.tsx";
 import { McpPage } from "./Mcp.tsx";
+import { FilesPage } from "./Files.tsx";
+import { HomePage } from "./Home.tsx";
 import { TerminalPage } from "./Terminal.tsx";
 import { terminalView } from "../lib/terminal.ts";
 import { ContextSheet } from "./ContextSheet.tsx";
@@ -10,7 +12,6 @@ import { ApprovalPanel } from "./Approval.tsx";
 import { FolderSheet } from "./FolderSheet.tsx";
 import { Header } from "./Header.tsx";
 import { Composer } from "./Composer.tsx";
-import { EmptyState } from "./EmptyState.tsx";
 import { Icon } from "./Icon.tsx";
 import { QuotaBanner } from "./Quota.tsx";
 import { Settings } from "./Settings.tsx";
@@ -26,7 +27,8 @@ export function Shell() {
   const pageBot = !conv && activeBotId.value ? activeBot.value : null;
   const pageConnectors = !conv && !pageBot && connectorsView.value;
   const pageMcp = !conv && !pageBot && !pageConnectors && mcpView.value;
-  const pageTerminal = !conv && !pageBot && !pageConnectors && !pageMcp && terminalView.value;
+  const pageFiles = !conv && !pageBot && !pageConnectors && !pageMcp && filesView.value;
+  const pageTerminal = !conv && !pageBot && !pageConnectors && !pageMcp && !pageFiles && terminalView.value;
   const t = toast.value;
 
   return (
@@ -67,18 +69,14 @@ export function Shell() {
           <ConnectorsPage />
         ) : pageMcp ? (
           <McpPage />
+        ) : pageFiles ? (
+          <FilesPage />
         ) : pageTerminal ? (
           <TerminalPage />
         ) : (
-          <div class="thread-wrap">
-            <div class="thread">
-              <div class="col">
-                <EmptyState title="Pick up a thread," accent="or begin one." />
-              </div>
-            </div>
-          </div>
+          <HomePage />
         )}
-        {!pageBot && !pageConnectors && !pageMcp && !pageTerminal && <Composer conv={conv} />}
+        {!pageBot && !pageConnectors && !pageMcp && !pageFiles && !pageTerminal && <Composer conv={conv} />}
         {dragging.value && (
           <div class="dropzone" aria-hidden="true">
             <Icon name="paperclip" size={22} />

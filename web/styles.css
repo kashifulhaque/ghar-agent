@@ -4443,3 +4443,13 @@ html.kb .term-keys {
     display: none;
   }
 }
+
+/* ---- Deletion and per-chat MCP (owner: deletion/MCP agent) ---- */
+
+/* ---- File browser (owner: files agent) ---- */
+
+/* ---- MCP marketplace (owner: marketplace agent) ---- */
+
+/* ---- Homepage and sidebar links (owner: homepage agent) ---- */
+
+/* ---- Usage meters (owner: usage agent) ---- */

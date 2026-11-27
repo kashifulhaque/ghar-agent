@@ -547,3 +547,11 @@ export interface Health {
   accounts: Record<Account, { loggedIn: boolean; credentialExpiresAt?: string }>;
   version: string;
 }
+
+// ---- Conversation deletion and per-chat MCP selection (owner: deletion/MCP agent) ----
+
+// ---- File browser (owner: files agent) ----
+
+// ---- MCP marketplace (owner: marketplace agent) ----
+
+// ---- Homepage and usage (owner: homepage agent) ----

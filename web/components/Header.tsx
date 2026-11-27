@@ -8,6 +8,7 @@ import {
   activeBot,
   connState,
   closeView,
+  filesView,
   conversations,
   folderOpen,
   pendingCwd,
@@ -465,10 +466,10 @@ export function Header({ conv }: { conv: Conversation | null }) {
         <button type="button" class="iconbtn narrow-only" aria-label="Conversations and bots" onClick={() => (sidebarOpen.value = true)}>
           <Icon name="menu" size={22} />
         </button>
-        {!conv && !pageBot && (connectorsView.value || mcpView.value || terminalView.value) && (
-          <button type="button" class="head-back narrow-only" onClick={closeView} aria-label="Back to chats">
+        {!conv && !pageBot && (connectorsView.value || mcpView.value || filesView.value || terminalView.value) && (
+          <button type="button" class="head-back narrow-only" onClick={closeView} aria-label="Back to the homepage">
             <Icon name="left" size={16} />
-            <span class="mono">Chats</span>
+            <span class="mono">Home</span>
           </button>
         )}
         {bot && (
@@ -479,7 +480,7 @@ export function Header({ conv }: { conv: Conversation | null }) {
           </button>
         )}
         <h1 class="head-title" title={conv?.title}>
-          {conv ? (conv.kind === "bot" ? "Thread" : conv.title || "Untitled") : pageBot ? "Bots" : connectorsView.value ? "Connectors" : mcpView.value ? "MCP servers" : terminalView.value ? "Terminal" : "Claude bot"}
+          {conv ? (conv.kind === "bot" ? "Thread" : conv.title || "Untitled") : pageBot ? "Bots" : connectorsView.value ? "Connectors" : mcpView.value ? "MCP servers" : filesView.value ? "Files" : terminalView.value ? "Terminal" : "Claude bot"}
         </h1>
         <button type="button" class="iconbtn narrow-only" aria-label="New conversation" onClick={() => void newConversation()}>
           <Icon name="plus" size={22} />

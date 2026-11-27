@@ -3,9 +3,15 @@ import type { Conversation } from "../../src/shared/protocol.ts";
 import { relTime } from "../lib/format.ts";
 import {
   activeId,
+  activeBotId,
   bots,
+  connectorsView,
   conversations,
+  filesView,
+  mcpView,
   nav,
+  openFiles,
+  openHome,
   newConversation,
   patchConversation,
   pending,
@@ -20,8 +26,17 @@ import { Icon } from "./Icon.tsx";
 export function ConversationList() {
   const tab = nav.value;
   const needBots = Object.values(pending.value).some((a) => conversations.value.find((c) => c.id === a.conversationId)?.kind !== "chat");
+  const atHome = !activeId.value && !activeBotId.value && !connectorsView.value && !mcpView.value && !filesView.value;
   return (
     <div class="clist">
+      <div class="side-links">
+        <button type="button" class={`side-link${atHome ? " on" : ""}`} aria-current={atHome ? "page" : undefined} onClick={() => openHome()}>
+          <Icon name="gauge" size={16} /> Home
+        </button>
+        <button type="button" class={`side-link${filesView.value ? " on" : ""}`} aria-current={filesView.value ? "page" : undefined} onClick={() => openFiles()}>
+          <Icon name="folder" size={16} /> Files
+        </button>
+      </div>
       <div class="seg nav-tabs" role="tablist" aria-label="Sections">
         <button type="button" role="tab" aria-selected={tab === "chats"} class={tab === "chats" ? "on" : ""} onClick={() => (nav.value = "chats")}>
           Chats

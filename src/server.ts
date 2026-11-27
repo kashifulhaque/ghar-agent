@@ -566,6 +566,9 @@ export async function createApp(cfg: Config, options: AppOptions = {}) {
         return json({ ok: true });
       }),
     },
+    // ---- File browser routes (owner: files agent) ----
+    // ---- MCP marketplace routes (owner: marketplace agent) ----
+    // ---- Homepage and usage routes (owner: homepage agent) ----
   };
 
   server = Bun.serve<WsData>({

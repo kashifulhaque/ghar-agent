@@ -86,6 +86,10 @@ export const connectorBusy = signal<Record<string, string>>({});
 /** The MCP servers page is open (and no conversation or bot page is). */
 export const mcpView = signal(false);
 export const mcpServers = signal<McpServer[]>([]);
+/** The file browser page is open (and no conversation or bot page is). */
+export const filesView = signal(false);
+/** The folder the file browser shows; null means the server's default (the workspace). */
+export const filesPath = signal<string | null>(null);
 /** MCP server IDs with a request in flight, so buttons can wait. */
 export const mcpBusy = signal<Record<string, string>>({});
 /** Run conversation IDs per bot, newest first. The conversations themselves live in `conversations`. */
@@ -358,6 +362,7 @@ export function selectConversation(id: string | null, opts?: { replace?: boolean
   if (!opts?.keepBot) activeBotId.value = null;
   connectorsView.value = false;
   mcpView.value = false;
+  filesView.value = false;
   if (prev === id) {
     sidebarOpen.value = false;
     return;
@@ -379,21 +384,46 @@ export function selectConversation(id: string | null, opts?: { replace?: boolean
   }
 }
 
-/** Leaves Connectors, MCP servers, or Terminal and goes back to the chats. */
+/** Leaves Connectors, MCP servers, Files, or Terminal and goes back to the homepage. */
 export function closeView() {
+  openHome();
+}
+
+/** Shows the homepage: no conversation, bot, or other page is open. */
+export function openHome() {
   connectorsView.value = false;
   mcpView.value = false;
+  filesView.value = false;
   terminalView.value = false;
-  nav.value = "chats";
-  const wide = matchMedia("(min-width: 900px)").matches;
-  const first = wide ? conversations.value.filter((c) => c.kind === "chat" && !c.archived).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0] : null;
   const url = new URL(location.href);
   url.searchParams.delete("view");
   url.searchParams.delete("t");
+  url.searchParams.delete("p");
   url.searchParams.delete("connected");
   url.searchParams.delete("error");
   history.pushState(null, "", url);
-  if (first) selectConversation(first.id);
+  selectConversation(null);
+}
+
+/** Opens the file browser, optionally at a folder. */
+export function openFiles(path?: string | null, opts?: { replace?: boolean }) {
+  const prev = activeId.value;
+  if (prev) send({ type: "unsubscribe", conversationId: prev });
+  activeId.value = null;
+  activeBotId.value = null;
+  connectorsView.value = false;
+  mcpView.value = false;
+  filesView.value = true;
+  if (path !== undefined) filesPath.value = path;
+  sidebarOpen.value = false;
+  const url = new URL(location.href);
+  url.searchParams.delete("c");
+  url.searchParams.delete("b");
+  url.searchParams.set("view", "files");
+  if (filesPath.value) url.searchParams.set("p", filesPath.value);
+  else url.searchParams.delete("p");
+  if (opts?.replace) history.replaceState(null, "", url);
+  else history.pushState(null, "", url);
 }
 
 export async function newConversation(opts?: { quiet?: boolean }): Promise<Conversation | null> {
@@ -518,6 +548,7 @@ export function openBot(id: string | null, opts?: { replace?: boolean }) {
   activeBotId.value = id;
   connectorsView.value = false;
   mcpView.value = false;
+  filesView.value = false;
   sidebarOpen.value = false;
   if (id) nav.value = "bots";
   const url = new URL(location.href);
@@ -612,6 +643,7 @@ export function openConnectors(opts?: { replace?: boolean }) {
   activeBotId.value = null;
   connectorsView.value = true;
   mcpView.value = false;
+  filesView.value = false;
   sidebarOpen.value = false;
   const url = new URL(location.href);
   url.searchParams.delete("c");
@@ -711,6 +743,7 @@ export function openMcp(opts?: { replace?: boolean }) {
   activeId.value = null;
   activeBotId.value = null;
   connectorsView.value = false;
+  filesView.value = false;
   mcpView.value = true;
   sidebarOpen.value = false;
   const url = new URL(location.href);
@@ -774,6 +807,10 @@ export async function enterApp() {
     handleOAuthReturn(params);
     return;
   }
+  if (params.get("view") === "files") {
+    openFiles(params.get("p"), { replace: true });
+    return;
+  }
   const wantedBot = new URL(location.href).searchParams.get("b");
   if (wantedBot && bots.value.some((b) => b.id === wantedBot)) {
     openBot(wantedBot, { replace: true });
@@ -786,7 +823,8 @@ export async function enterApp() {
     selectConversation(wanted, { replace: true });
     return;
   }
-  const pick = (wanted && list.find((c) => c.id === wanted)) || (matchMedia("(min-width: 900px)").matches ? list[0] : null);
+  // Without a link to something, the app always starts on the homepage.
+  const pick = wanted && list.find((c) => c.id === wanted);
   if (pick) selectConversation(pick.id, { replace: true });
   else selectConversation(null, { replace: true });
 }
@@ -811,6 +849,8 @@ window.addEventListener("popstate", () => {
   activeBotId.value = id ? null : params.get("b");
   connectorsView.value = !id && !activeBotId.value && params.get("view") === "connectors";
   mcpView.value = !id && !activeBotId.value && params.get("view") === "mcp";
+  filesView.value = !id && !activeBotId.value && params.get("view") === "files";
+  if (filesView.value) filesPath.value = params.get("p");
   const prev = activeId.value;
   if (prev === id) return;
   if (prev) send({ type: "unsubscribe", conversationId: prev });
@@ -860,6 +900,7 @@ export function openTerminal(id?: string | null, opts?: { replace?: boolean }) {
   activeBotId.value = null;
   connectorsView.value = false;
   mcpView.value = false;
+  filesView.value = false;
   terminalView.value = true;
   activeTerminalId.value = pickTerminal(terminalList.value, id ?? activeTerminalId.value);
   sidebarOpen.value = false;
@@ -875,7 +916,7 @@ export function openTerminal(id?: string | null, opts?: { replace?: boolean }) {
 
 // Any other page closes the Terminal page.
 effect(() => {
-  if (activeId.value || activeBotId.value || connectorsView.value || mcpView.value) terminalView.value = false;
+  if (activeId.value || activeBotId.value || connectorsView.value || mcpView.value || filesView.value) terminalView.value = false;
 });
 
 window.addEventListener("popstate", () => {

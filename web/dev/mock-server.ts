@@ -941,6 +941,10 @@ const server = Bun.serve({
   port: PORT,
   development: false, // dev mode injects an inline HMR script that the CSP blocks
   routes: {
+    // ---- deletion/MCP agent mock routes ----
+    // ---- files agent mock routes ----
+    // ---- marketplace agent mock routes ----
+    // ---- homepage agent mock routes ----
     // The HTML bundle route can't carry headers, so serve it at /__html and
     // re-send it from / and /enroll with the production CSP.
     "/__html": index,
@@ -1334,3 +1338,4 @@ const server = Bun.serve({
 });
 
 console.log(`Mock server on http://localhost:${server.port}`);
+

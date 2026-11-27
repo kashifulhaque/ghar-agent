@@ -1,6 +1,6 @@
 import { useEffect, useState } from "preact/hooks";
 import { disablePush, enablePush, pushState, type PushState } from "../lib/push.ts";
-import { connectorsState, mcpServers, openConnectors, openMcp, openTerminal, settingsOpen, signOut } from "../lib/store.ts";
+import { connectorsState, mcpServers, openConnectors, openFiles, openMcp, openTerminal, settingsOpen, signOut } from "../lib/store.ts";
 import { terminalEnabled, terminalList } from "../lib/terminal.ts";
 import { Icon } from "./Icon.tsx";
 import { bumpTheme } from "../lib/theme.ts";
@@ -51,6 +51,7 @@ function Integrations() {
     { icon: "link", name: "Connectors", status: count(connected, "connected", "None connected"), open: () => openConnectors() },
     { icon: "plug", name: "MCP servers", status: count(servers, servers === 1 ? "server" : "servers", "None added"), open: () => openMcp() },
   ];
+  rows.push({ icon: "folder", name: "Files", status: "Browse, preview, and upload", open: () => openFiles() });
   if (terminalEnabled.value) rows.push({ icon: "terminal", name: "Terminal", status: count(running, "running", "None running"), open: () => openTerminal() });
   return (
     <section class="set">
